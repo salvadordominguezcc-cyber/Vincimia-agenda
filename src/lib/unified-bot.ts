@@ -21,7 +21,6 @@
 //   1 año. La valoración sin costo se activa SOLO al asistir y
 //   registrarse (como Particular o con otra póliza).
 
-import type { Organization } from "./types";
 import { sendBookingLink } from "./whatsapp";
 
 /** WhatsApp único del consultorio: ahí caen los 3 canales.
@@ -46,7 +45,7 @@ export function welcomePricesText(): string {
 }
 
 /** URL pública de reserva de la organización. */
-export function bookingUrl(org: Organization, siteUrl?: string): string {
+export function bookingUrl(org: { slug: string }, siteUrl?: string): string {
   const base =
     siteUrl?.replace(/\/$/, "") ||
     process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
@@ -91,7 +90,7 @@ export function buildHandoff(
  * link_reserva todavía no está aprobada en Meta.
  */
 export function buildInfoCita(
-  org: Organization,
+  org: { name: string; slug: string },
   opts?: { treatment?: string | null; patientName?: string | null; siteUrl?: string }
 ): string {
   const nombre = opts?.patientName ? `Hola ${opts.patientName}, te` : "Te";
@@ -112,13 +111,11 @@ export function buildInfoCita(
  * todavía no existe o no está aprobada en Meta, manda el texto con
  * el link (buildInfoCita) para que igual reciba cómo agendar.
  * Es la ruta de envío del link del bot unificado: la usa el cableado
- * del webhook de WhatsApp cuando el bot conteste ahí (pendiente: hoy
- * el webhook de WhatsApp no usa el cerebro unificado, solo confirma
- * y cancela citas existentes).
+ * del webhook de WhatsApp cuando el bot contesta ahí.
  */
 export async function sendBookingLinkToPatient(
   to: string,
-  org: Organization,
+  org: { name: string; slug: string },
   opts?: { patientName?: string | null; siteUrl?: string }
 ): Promise<{ messageId: string; via: "template" | "text" }> {
   const firstName = opts?.patientName?.trim().split(/\s+/)[0] ?? null;

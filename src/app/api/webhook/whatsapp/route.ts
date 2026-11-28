@@ -7,8 +7,14 @@
 // - El paciente escribe "confirmo" o "sí" → su próxima cita en
 //   pendiente se confirma y se marca whatsapp_confirmed = true.
 // - Escribe "cancelar" o "no" → se cancela su próxima cita.
-// - Cualquier otro texto → se le contesta su próxima cita (fecha, hora,
-//   servicio y doctor) y se le pide que escriba Confirmo o Cancelar.
+// - Pregunta por su propia cita (fecha/hora) → se le contesta su
+//   próxima cita (fecha, hora, servicio y doctor) y se le pide que
+//   escriba Confirmo o Cancelar.
+// - Cualquier otra pregunta → contesta el cerebro unificado
+//   (src/lib/unified-bot.ts: Gemini, luego Groq, luego respuestas
+//   locales demo) y, si quiere agendar, le manda el link de reserva
+//   (plantilla link_reserva). Un número sin cita también recibe al
+//   cerebro, con la org piloto.
 // Solo actúa sobre citas en la nube y solo sobre el número del
 // paciente (se busca por teléfono). Nunca simula: sin token, no
 // contesta. Los mensajes que cobra Meta son los que envía la clínica;
@@ -29,6 +35,13 @@ import {
   whatsappConfigured,
   whatsappVerifyToken,
 } from "@/lib/whatsapp";
+import { DEMO_ORG_ID } from "@/lib/demo-data";
+import {
+  demoReply,
+  detectaIntencionCita,
+  replyWithAI,
+  sendBookingLinkToPatient,
+} from "@/lib/unified-bot";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -53,6 +66,35 @@ interface IncomingMessage {
 
 function findPhoneDigits(phone: string): string {
   return phone.replace(/\D/g, "");
+}
+
+/** El paciente pregunta por su propia cita (fecha/hora): el cerebro
+ *  no conoce la cita, así que se le contesta el resumen como antes. */
+function preguntaSobreSuCita(textLower: string): boolean {
+  return /mi cita|a que hora|a qué hora|cuando es|cuándo es|que dia|qué día|donde es|dónde es|donde queda|dónde queda|fecha de mi|hora de mi|mi horario|tengo cita/.test(
+    textLower
+  );
+}
+
+/** Contesta con el cerebro unificado (Gemini, luego Groq, luego las
+ *  respuestas locales demo) y, si quiere agendar, le manda el link
+ *  de reserva (plantilla link_reserva, llega también fuera de la
+ *  ventana de 24 horas). */
+async function replyWithBrain(
+  to: string,
+  org: { name: string; slug: string },
+  originalText: string,
+  patientName: string | null
+): Promise<void> {
+  const ai = await replyWithAI(org.name, originalText);
+  const demo = demoReply(originalText, org.name);
+  const reply = ai?.reply ?? demo.reply;
+  await sendWhatsAppText(to, reply).catch(() => undefined);
+  if (detectaIntencionCita(originalText) || demo.wantsBooking) {
+    await sendBookingLinkToPatient(to, org, { patientName }).catch(
+      () => undefined
+    );
+  }
 }
 
 export async function POST(req: Request) {
@@ -96,10 +138,24 @@ export async function POST(req: Request) {
           (c) => normalizeStoredPhone(c.phone) === fromNormalized
         );
         if (!contact) {
-          await sendWhatsAppText(
-            normalizeStoredPhone(msg.from) ?? msg.from,
-            "Hola, gracias por escribir a Vincimia Agenda. No encontramos una cita con este número. Llama a la clínica para agendar."
-          ).catch(() => undefined);
+          // Nuevo paciente: el cerebro unificado contesta (precios,
+          // póliza, valoración) y le pasa el link de reserva si
+          // quiere agendar. Si el bot está apagado, el mensaje de
+          // antes.
+          const pilotOrg = await loadOrg(supabase, DEMO_ORG_ID);
+          if (pilotOrg?.whatsapp_bot_enabled) {
+            await replyWithBrain(
+              normalizeStoredPhone(msg.from) ?? msg.from,
+              pilotOrg,
+              msg.text.body.trim(),
+              null
+            );
+          } else {
+            await sendWhatsAppText(
+              normalizeStoredPhone(msg.from) ?? msg.from,
+              "Hola, gracias por escribir a Vincimia Agenda. No encontramos una cita con este número. Llama a la clínica para agendar."
+            ).catch(() => undefined);
+          }
           continue;
         }
         const org = await loadOrg(supabase, contact.organization_id);
@@ -117,10 +173,14 @@ export async function POST(req: Request) {
         const apptRow = (appts as { id: string }[] | null)?.[0];
         const to = normalizeStoredPhone(msg.from) ?? msg.from;
         if (!apptRow) {
-          await sendWhatsAppText(
+          // Sin citas próximas: el cerebro contesta su pregunta y le
+          // pasa el link de reserva si quiere agendar.
+          await replyWithBrain(
             to,
-            `Hola ${contact.full_name}, no tienes citas próximas registradas. Llama a la clínica para agendar una.`
-          ).catch(() => undefined);
+            org,
+            msg.text.body.trim(),
+            contact.full_name
+          );
           continue;
         }
         const appt = await loadAppointmentFull(supabase, contact.organization_id, apptRow.id);
@@ -152,7 +212,7 @@ export async function POST(req: Request) {
             to,
             `Entendido, ${appt.contactName}, tu cita de ${appt.serviceName} el ${date} a las ${time} quedó cancelada. Cuando quieras, puedes agendar otra.`
           ).catch(() => undefined);
-        } else {
+        } else if (preguntaSobreSuCita(text)) {
           const first = await isFirstVisitCloud(supabase, appt);
           const summary =
             `Hola ${appt.contactName}, tienes una cita de ${appt.serviceName}` +
@@ -163,6 +223,22 @@ export async function POST(req: Request) {
               : "") +
             " Responde Confirmo para confirmar o Cancelar para cancelarla.";
           await sendWhatsAppText(to, summary).catch(() => undefined);
+        } else {
+          // Cualquier otra pregunta: el cerebro unificado contesta.
+          // Si la cita sigue pendiente, se le recuerda que puede
+          // confirmarla con un "Confirmo".
+          await replyWithBrain(
+            to,
+            org,
+            msg.text.body.trim(),
+            contact.full_name
+          );
+          if (appt.status === "pending") {
+            await sendWhatsAppText(
+              to,
+              `Por cierto, tienes una cita de ${appt.serviceName} el ${date} a las ${time} pendiente de confirmar. Responde Confirmo para confirmarla.`
+            ).catch(() => undefined);
+          }
         }
       }
     }
