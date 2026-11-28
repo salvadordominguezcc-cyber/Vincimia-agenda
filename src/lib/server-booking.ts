@@ -6,10 +6,11 @@
 // /api/* (service_role). Nada de esto se importa en el navegador.
 
 // Citas por Agenda: normalmente pacientes por primera vez →
-// VALORACIÓN con póliza PARTICULAR /SALVADOR (regla de Salvador,
-// 2026-11-26). No hay columna de póliza en la tabla: viaja en las
+// VALORACIÓN con póliza NO POLIZA /SALVADOR (regla de Salvador,
+// 2026-11-28; el texto que ya usan las promotoras en la hoja).
+// No hay columna de póliza en la tabla: viaja en las
 // notas, de donde la lee el evento de Google Calendar.
-export const DEFAULT_POLICY = "PARTICULAR /SALVADOR";
+export const DEFAULT_POLICY = "NO POLIZA /SALVADOR";
 export const DEFAULT_PROMOTION = "VALORACIÓN";
 
 import type { SupabaseClient } from "@supabase/supabase-js";

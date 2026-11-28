@@ -187,8 +187,8 @@ function doPost(e) {
   var startDate = String(body.start_date || "").trim(); // "2026-11-30"
   var startTime = String(body.start_time || "").trim(); // "10:00"
   var promotion = String(body.promotion || body.service_name || "VALORACIÓN").trim();
-  // Sin póliza, la hoja usa PARTICULAR /SALVADOR (tipo de póliza + promotor).
-  var policy = String(body.policy || "PARTICULAR /SALVADOR").trim().toUpperCase();
+  // Sin póliza, la hoja usa NO POLIZA /SALVADOR (sin póliza + promotor).
+  var policy = String(body.policy || "NO POLIZA /SALVADOR").trim().toUpperCase();
   if (!patientName || !startDate || !startTime) {
     logAudit(ss, body, "bad_request", "Faltan patient_name, start_date o start_time.");
     return json({ success: false, status: "bad_request", message: "Faltan patient_name, start_date o start_time." });

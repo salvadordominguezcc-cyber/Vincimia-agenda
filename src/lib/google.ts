@@ -185,7 +185,7 @@ export interface AppointmentForGoogle {
   /** Especialidad del doctor (general, ortodoncia_general,
    *  endodoncista, ...): decide el color del evento. */
   doctorSpecialty?: string | null;
-  /** Póliza de la cita, ej. "PARTICULAR /SALVADOR". */
+  /** Póliza de la cita, ej. "NO POLIZA /SALVADOR". */
   policy?: string | null;
   /** Nombre del promotor que trajo la cita (por defecto Salvador). */
   promoterName?: string | null;
@@ -278,7 +278,7 @@ export function googleEventBody(appt: AppointmentForGoogle): Record<string, unkn
     `Paciente: ${appt.contactName}${appt.contactPhone ? ` (${formatPhoneDisplay(appt.contactPhone)})` : ""}\n` +
     `Servicio: ${appt.serviceName}\n` +
     `Doctor: ${appt.doctorName ?? "Sin asignar"}\n` +
-    `Póliza: ${appt.policy ?? "PARTICULAR /SALVADOR"}\n` +
+    `Póliza: ${appt.policy ?? "NO POLIZA /SALVADOR"}\n` +
     `Promotora: ${appt.promoterName ?? "Salvador"}\n` +
     `Llegó por: ${channel[appt.source ?? ""] ?? "Link público"}\n` +
     `Estado: ${appt.status}\n` +

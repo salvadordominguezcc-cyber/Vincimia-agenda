@@ -43,8 +43,8 @@ export interface OwnerCardInput {
    *  VALORACIÓN: las citas que llegan por Agenda son normalmente de
    *  pacientes por primera vez. */
   promotion?: string | null;
-  /** Tipo de póliza + promotor, ej. "PARTICULAR /SALVADOR". Por
-   *  defecto "PARTICULAR /SALVADOR" cuando no viene ninguna. */
+  /** Tipo de póliza + promotor, ej. "NO POLIZA /SALVADOR". Por
+   *  defecto "NO POLIZA /SALVADOR" cuando no viene ninguna. */
   policy?: string | null;
 }
 
@@ -59,7 +59,7 @@ export function buildOwnerCardText(
   const date = formatClinicDate(appt.start_time);
   const time = formatClinicTime(appt.start_time);
   const promotion = (input.promotion ?? appt.serviceName ?? "VALORACIÓN").trim() || "VALORACIÓN";
-  const policy = (input.policy ?? "PARTICULAR /SALVADOR").trim().toUpperCase() || "PARTICULAR /SALVADOR";
+  const policy = (input.policy ?? "NO POLIZA /SALVADOR").trim().toUpperCase() || "NO POLIZA /SALVADOR";
   const channel = CHANNEL_LABEL[appt.source] ?? appt.source ?? "Link público";
   const lines = [
     `⭐ FORMATO DE CITA — ${orgName.toUpperCase()}`,

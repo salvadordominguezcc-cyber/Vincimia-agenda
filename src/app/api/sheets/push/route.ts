@@ -119,9 +119,9 @@ export async function POST(req: Request) {
   }
 
   // La hoja no guarda precios: solo el texto de promoción/valoración
-  // y la póliza. Sin póliza, PARTICULAR /SALVADOR (tipo de póliza + promotor).
+  // y la póliza. Sin póliza, NO POLIZA /SALVADOR (sin póliza + promotor).
   const promotion = String(body.promotion ?? serviceName ?? "VALORACIÓN").trim();
-  const policy = String(body.policy ?? "PARTICULAR /SALVADOR").trim().toUpperCase();
+  const policy = String(body.policy ?? "NO POLIZA /SALVADOR").trim().toUpperCase();
 
   const payload = {
     secret: receiverSecret,

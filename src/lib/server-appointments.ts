@@ -70,7 +70,7 @@ export interface ApptFull {
   /** Especialidad del doctor: decide el color del evento en Google. */
   doctorSpecialty: string | null;
   /** Póliza de la cita (se guarda en las notas como
-   *  "Póliza: PARTICULAR /SALVADOR"). */
+   *  "Póliza: NO POLIZA /SALVADOR"). */
   policy: string | null;
   /** Nombre del promotor que trajo la cita, si lo tiene. */
   promoterName: string | null;
@@ -137,7 +137,7 @@ export async function loadAppointmentFull(
       ? supabase.from("promoters").select("name").eq("id", appt.promoter_id).single()
       : Promise.resolve({ data: null }),
   ]);
-  // La póliza viaja en las notas ("Póliza: PARTICULAR /SALVADOR · ...").
+  // La póliza viaja en las notas ("Póliza: NO POLIZA /SALVADOR · ...").
   const policyMatch = typeof appt.notes === "string"
     ? appt.notes.match(/Póliza:\s*([^·\n]+)/i)
     : null;
