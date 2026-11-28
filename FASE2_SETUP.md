@@ -364,3 +364,84 @@ MISMA URL que los mensajes. No se crea un webhook aparte.
    WhatsApp al 663 328 0701.
 4. Un comentario sin palabra clave (por ejemplo "Qué bonito") queda
    en la bandeja y NO recibe DM.
+
+## 7. Messenger e Instagram — conectar el bot en los otros 2 canales
+
+El código ya está desplegado y las rutas responden (403 con un token
+falso, 200 en la home). Falta solo la configuración de Meta y
+Supabase; nada más de código.
+
+### 7.1 Migración 009 en Supabase (SQL Editor)
+
+Pegar el contenido de
+`supabase/migrations/009_canales_messenger_instagram.sql`. Agrega a
+`organizations`: `meta_page_id`, `meta_instagram_id`,
+`messenger_bot_enabled`, `instagram_bot_enabled`,
+`messenger_connected`, `instagram_connected`; y a `conversations`:
+`meta_sender_id`, `meta_page_id` + índice. Sin esta migración el
+webhook no puede encontrar el negocio por su id de Meta y no
+contesta nada.
+
+### 7.2 En Meta (misma app "Dentiplus Agenda" que WhatsApp)
+
+1. Agregar los productos **Messenger** e **Instagram** a la app.
+2. Sacar el **token de página** (`META_PAGE_ACCESS_TOKEN`) para
+   Messenger.
+3. Sacar el **token con permiso `instagram_messaging`**
+   (`META_INSTAGRAM_TOKEN`), vinculado a la cuenta profesional
+   @dentiplusmexicali.
+4. Inventar un **verify token** (`META_VERIFY_TOKEN`) y ponerlo
+   igual en Meta y en Cloudflare.
+
+### 7.3 Variables en Cloudflare
+
+Pages → Settings → Environment variables (Production):
+`META_PAGE_ACCESS_TOKEN`, `META_INSTAGRAM_TOKEN`,
+`META_VERIFY_TOKEN`. Después de agregarlas, redesplegar
+(Deployments → Retry deployment, o cualquier push a `main`).
+
+### 7.4 Suscribir los webhooks (App Dashboard → Webhooks)
+
+- Messenger → `https://vincimia-agenda.pages.dev/api/webhook/messenger`
+- Instagram → `https://vincimia-agenda.pages.dev/api/webhook/instagram`
+- Mismo verify token (`META_VERIFY_TOKEN`). Suscribir la app a la
+  página (o el webhook no entrega nada).
+
+### 7.5 Registrar el negocio en Supabase (SQL Editor, no hay UI)
+
+```sql
+UPDATE organizations
+SET meta_page_id = '<id de la fanpage>',
+    meta_instagram_id = '<id de la cuenta profesional>',
+    messenger_bot_enabled = true,
+    instagram_bot_enabled = true
+WHERE id = '11111111-1111-1111-1111-111111111111';
+```
+
+El id de la fanpage se ve en Meta Business Suite; el de Instagram,
+en la cuenta profesional o por Graph API. Este paso también es el
+que prende la automatización de comentarios → DM de la sección 6.
+
+### 7.6 Llave de IA (opcional, recomendada)
+
+`GEMINI_API_KEY` o `GROQ_API_KEY` en Cloudflare. Sin ella el bot
+contesta con las respuestas locales (modo demo); con ella contesta
+con la IA. Verificar el estado en vivo:
+`https://vincimia-agenda.pages.dev/api/meta/status?organization_id=11111111-1111-1111-1111-111111111111`
+
+### 7.7 Cómo probar
+
+1. Messenger: escribirle a la fanpage desde OTRA cuenta.
+2. Instagram: mandar un DM a @dentiplusmexicali desde OTRA cuenta.
+3. Preguntar "¿Cuánto cuesta la limpieza?" y "Quiero agendar una
+   cita": debe contestar el cerebro y, si quiere agendar, mandar el
+   link de WhatsApp al 663 328 0701.
+
+### 7.8 Límites de Meta (no se pueden rodear)
+
+- Ventana de 24 horas en los 3 canales. Fuera de ella, Messenger
+  necesita el tag de agente humano (NO implementado: el envío falla
+  con el error de Meta, nunca se simula) e Instagram igual.
+- El bot no escribe en grupos: solo 1 a 1.
+- Los mensajes quedan en la bandeja (Agenda → Bandeja de equipo)
+  cuando las tablas de la migración 006 existen.
