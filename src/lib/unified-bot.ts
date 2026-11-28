@@ -134,6 +134,14 @@ export function detectaIntencionCita(message: string): boolean {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "");
+  // Un "sí" solito es la respuesta al "¿Quieres que te mande el link?".
+  if (
+    /^(si|claro( que si)?|va|orale|dale|perfecto|de acuerdo|sale|simon)(,? por favor)?[.!?]*$/.test(
+      m.trim()
+    )
+  ) {
+    return true;
+  }
   return /cita|agend|reserv|quiero ir|apartar|cuando puedo|disponib|me anoto|apuntame|apuntarme/.test(
     m
   );
@@ -213,6 +221,17 @@ export function demoReply(message: string, orgName: string): DemoReply {
         `¡De nada! Aquí estoy para lo que necesites. Cuando quieras agendar, ` +
         `te paso a WhatsApp y te mandamos la información de tu cita.`,
       wantsBooking: false,
+    };
+  }
+  // Un "sí" solito es la respuesta al "¿Quieres que te mande el link?".
+  if (
+    /^(s[ií]|claro( que s[ií])?|va|[oó]rale|dale|perfecto|de acuerdo|sale|sim[oó]n)(,? por favor)?[.!?]*$/.test(
+      message.trim().toLowerCase()
+    )
+  ) {
+    return {
+      reply: `¡Perfecto! Te mando el link para agendar.`,
+      wantsBooking: true,
     };
   }
   if (detectaIntencionCita(message)) {
