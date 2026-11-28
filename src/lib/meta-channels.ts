@@ -35,7 +35,7 @@ import {
   replyWithAI,
 } from "./unified-bot";
 
-const GRAPH_API = "https://graph.facebook.com/v21.0";
+export const GRAPH_API = "https://graph.facebook.com/v21.0";
 
 /** Canales de Meta con webhook propio. */
 export type MetaChannel = "facebook" | "instagram";
@@ -220,7 +220,7 @@ export interface MetaHandleResult {
 /** Busca la organización por el id de su página (Messenger) o de su
  *  cuenta de Instagram. Sin la migración 009 las columnas no existen
  *  y la consulta falla: se devuelve null sin romper el webhook. */
-async function findOrgByMetaId(
+export async function findOrgByMetaId(
   channel: MetaChannel,
   pageId: string
 ): Promise<OrgMetaRow | null> {
@@ -244,19 +244,25 @@ async function findOrgByMetaId(
 
 /** Guarda el mensaje que llegó en la bandeja (tablas de la migración
  *  006). Si las tablas no existen todavía, no se guarda nada y no se
- *  rompe nada: el webhook sigue contestando. */
-async function recordInboxMessage(
+ *  rompe nada: el webhook sigue contestando. `opts.sender` permite
+ *  guardar también lo que el bot contestó ("bot"); `opts.contactName`
+ *  pone el nombre real cuando se conoce (comentarios), si no, queda
+ *  "Messenger ••1234" como antes. */
+export async function recordInboxMessage(
   orgId: string,
   channel: MetaChannel,
   senderId: string,
   text: string,
-  mid: string | null
+  mid: string | null,
+  opts?: { sender?: "paciente" | "bot"; contactName?: string | null }
 ): Promise<boolean> {
   const supabase = supabaseServer();
   if (!supabase) return false;
   try {
     const label = META_CHANNEL_LABEL[channel];
     const shortId = senderId.slice(-4);
+    const contactName =
+      opts?.contactName?.trim() || `${label} ••${shortId}`;
     const { data: existing } = await supabase
       .from("conversations")
       .select("id")
@@ -271,7 +277,7 @@ async function recordInboxMessage(
         .from("conversations")
         .insert({
           organization_id: orgId,
-          contact_name: `${label} ••${shortId}`,
+          contact_name: contactName,
           contact_phone: null,
           channel,
           status: "abierta",
@@ -291,7 +297,7 @@ async function recordInboxMessage(
     const { error } = await supabase.from("inbox_messages").insert({
       organization_id: orgId,
       conversation_id: conversationId,
-      sender: "paciente",
+      sender: opts?.sender ?? "paciente",
       text,
       meta_message_id: mid,
       is_draft: false,

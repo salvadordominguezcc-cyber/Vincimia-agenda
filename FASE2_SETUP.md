@@ -294,3 +294,73 @@ servidor respondía 404: no llegaba a Google ni a WhatsApp. Ahora:
 - El bot contesta Confirmo / Cancelar; no agenda citas nuevas por
   chat todavía (eso es el bot de WhatsApp IA completo, con Gemini y
   Groq, que usa este mismo webhook como base).
+
+---
+
+## 6. Comentarios con palabra clave → DM (Facebook e Instagram)
+
+El código ya está en la app (`src/lib/meta-comments.ts`). Cuando
+alguien comenta una palabra clave en una publicación de la fanpage o
+de Instagram, el bot le contesta por DM privado con el cerebro
+unificado. Palabras clave por defecto: me interesa, info, precio,
+agendar, cita, quiero, valoración, limpieza, brackets, resina,
+ortodoncia (se cambian en `COMMENT_KEYWORDS`, en ese archivo).
+
+### 6.1 Lo que hay que hacer en Meta (una vez)
+
+En Meta hay UN callback por objeto: los comentarios llegan a la
+MISMA URL que los mensajes. No se crea un webhook aparte.
+
+1. **Permisos** (misma app "Dentiplus Agenda", App Review si hace
+   falta para cuentas que no sean administradores de la app):
+   - Facebook: `pages_messaging` (además de `pages_manage_metadata`
+     y `pages_show_list`).
+   - Instagram: `instagram_manage_comments` e
+     `instagram_manage_messages` (además de `instagram_basic` y
+     `pages_read_engagement`).
+2. **Suscribir los webhooks** (App Dashboard → Webhooks):
+   - Objeto **Page**, campo **`feed`**, callback URL
+     `https://vincimia-agenda.pages.dev/api/webhook/messenger`
+     (la misma que Messenger), verify token `META_VERIFY_TOKEN`.
+   - Objeto **Instagram**, campo **`comments`**, callback URL
+     `https://vincimia-agenda.pages.dev/api/webhook/instagram`
+     (la misma que Instagram), mismo verify token.
+   - La página también debe estar suscrita: suscribir la app a la
+     página para el campo `feed` (o el webhook no entrega nada).
+3. **Registrar el negocio en Supabase** (migración 009, SQL Editor):
+   - `meta_page_id` = id de la fanpage,
+     `meta_instagram_id` = id de la cuenta profesional de Instagram,
+     y `messenger_bot_enabled` / `instagram_bot_enabled` = true.
+   - Sin esto, el webhook recibe el comentario, lo registra y no
+     contesta nada. No hay UI para esto todavía: es por SQL.
+4. Las variables en Cloudflare son las mismas de Messenger e
+   Instagram (`META_PAGE_ACCESS_TOKEN`, `META_INSTAGRAM_TOKEN`,
+   `META_VERIFY_TOKEN`): no hay variables nuevas para comentarios.
+
+### 6.2 Límites de Meta (no se pueden rodear)
+
+- **Un solo DM por comentario**, y dentro de los **7 días** de
+  publicado (en Instagram Live, solo durante el vivo). Meta lo
+  impone: un segundo intento falla con el error 10900. El código no
+  reintenta un envío fallido y marca el comentario como procesado
+  para no contestarlo dos veces.
+- Después del DM, más mensajes solo si la persona contesta, dentro
+  de las 24 horas que abre su respuesta.
+- El DM lleva un link a la publicación y cae en su bandeja principal
+  o en solicitudes. Nunca a otra página de Facebook.
+- Instagram: tope de 750 respuestas privadas por hora y por cuenta.
+  Meta no manda webhook de los comentarios de la propia cuenta.
+- El comentario y el DM quedan en la bandeja (Agenda → Bandeja de
+  equipo) cuando las tablas de la migración 006 existen; si no
+  existen, el webhook sigue contestando sin guardar nada.
+
+### 6.3 Cómo probar
+
+1. Publica algo en la fanpage o en Instagram.
+2. Desde OTRA cuenta (no la de la clínica), comenta **"Me interesa"**
+   o **"¿Cuánto cuesta la limpieza?"**.
+3. Debe llegar un DM del bot con la respuesta (precios de bienvenida
+   si pregunta por precios) y, si quiere agendar, el link de
+   WhatsApp al 663 328 0701.
+4. Un comentario sin palabra clave (por ejemplo "Qué bonito") queda
+   en la bandeja y NO recibe DM.

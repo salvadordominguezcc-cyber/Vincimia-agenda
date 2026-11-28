@@ -13,6 +13,9 @@
 //   luego Groq, luego demo marcada "sin conexión a la IA"). Cuando el
 //   paciente quiere agendar, la respuesta lleva el link de WhatsApp
 //   del consultorio.
+// - También llegan los comentarios de la página (campo "feed" del
+//   webhook): si traen palabra clave, el bot contesta por DM privado
+//   (src/lib/meta-comments.ts, un solo DM por comentario).
 // - Sin token, sin negocio registrado o sin bot activado, no se
 //   contesta nada: se responde 200 para que Meta no reintente en
 //   bucle. Nunca se simula un envío.
@@ -25,6 +28,10 @@ import {
   parseMetaMessagingEvents,
   verifyMetaWebhook,
 } from "@/lib/meta-channels";
+import {
+  handleMetaComment,
+  parseFacebookCommentEvents,
+} from "@/lib/meta-comments";
 
 export async function GET(req: Request) {
   return verifyMetaWebhook(req);
@@ -51,6 +58,16 @@ export async function POST(req: Request) {
     const events = parseMetaMessagingEvents(entry as Record<string, unknown>);
     for (const event of events) {
       await handleMetaIncoming("facebook", pageId, event).catch(
+        () => undefined
+      );
+    }
+    // Comentarios de la página (campo "feed"): mismo callback de
+    // Meta, otra parte del POST. Con palabra clave, DM privado.
+    const comments = parseFacebookCommentEvents(
+      entry as Record<string, unknown>
+    );
+    for (const comment of comments) {
+      await handleMetaComment("facebook", pageId, comment).catch(
         () => undefined
       );
     }
