@@ -164,7 +164,7 @@ export function demoReply(message: string, orgName: string): DemoReply {
   if (/^(hola|buenos|buenas|que tal|saludos|hey)\b/.test(m.trim())) {
     return {
       reply:
-        `¡Hola! Soy el bot de ${orgName}. ` +
+        `¡Hola! Soy el bot de ${orgName}.\n\n` +
         `¿En qué te puedo ayudar? Te puedo explicar nuestras promociones de bienvenida ` +
         `y cómo obtenerlas con la póliza particular.`,
       wantsBooking: false,
@@ -173,12 +173,15 @@ export function demoReply(message: string, orgName: string): DemoReply {
   if (/poliza|membres|afiliar/.test(m)) {
     return {
       reply:
-        `Con la póliza particular no pagas costo de activación ($0). ` +
-        `Te da descuentos en tratamientos hasta 50%, garantías, pagos en abonos ` +
-        `en tratamientos mayores y consultas sin costo durante 1 año. ` +
+        `Con la póliza particular no pagas costo de activación ($0).\n\n` +
+        `Te da:\n` +
+        `• Descuentos en tratamientos hasta 50%\n` +
+        `• Garantías\n` +
+        `• Pagos en abonos en tratamientos mayores\n` +
+        `• Consultas sin costo durante 1 año\n\n` +
         `Se activa viniendo al consultorio y registrándote, abriendo tu expediente con nosotros. ` +
-        `La valoración sin costo se activa al asistir y registrarte. ` +
-        `¿Quieres que te pase a WhatsApp para agendar tu valoración?`,
+        `La valoración sin costo se activa al asistir y registrarte.\n\n` +
+        `¿Quieres que te mande el link para agendar tu valoración?`,
       wantsBooking: false,
     };
   }
@@ -186,18 +189,21 @@ export function demoReply(message: string, orgName: string): DemoReply {
     return {
       reply:
         `La valoración es sin costo y se activa al asistir y registrarte en el consultorio, ` +
-        `como póliza particular o con otra póliza. ` +
-        `¿Te paso a WhatsApp para agendarla? Ahí te mando la información de tu cita.`,
+        `como póliza particular o con otra póliza.\n\n` +
+        `¿Te mando el link para agendarla? Ahí te llega la información de tu cita.`,
       wantsBooking: false,
     };
   }
   if (/precio|costo|cuanto|cuesta|limpieza|resina|reconstrucci|endodoncia|blanqueamiento|implante|extracci|corona|protesis|ortodoncia|bracket/.test(m)) {
     return {
       reply:
-        `Estos son los precios de bienvenida, solo para clientes de primera vez: ${welcomePricesText()}. ` +
-        `Para blanqueamiento, implantes, extracción, coronas, prótesis y endodoncia, pregunta por tu precio. ` +
-        `Con la póliza particular no pagas costo de activación y tienes descuentos hasta 50%. ` +
-        `¿Quieres agendar? Te paso a WhatsApp.`,
+        `Estos son los precios de bienvenida, solo para clientes de primera vez:\n` +
+        WELCOME_PRICES.map(
+          (p) => `• ${p.name} $${p.price.toLocaleString("es-MX")}`
+        ).join("\n") +
+        `\n\nPara blanqueamiento, implantes, extracción, coronas, prótesis y endodoncia, pregunta por tu precio.\n\n` +
+        `Con la póliza particular no pagas costo de activación y tienes descuentos hasta 50%.\n\n` +
+        `¿Quieres que te mande el link para agendar?`,
       wantsBooking: false,
     };
   }
@@ -220,9 +226,9 @@ export function demoReply(message: string, orgName: string): DemoReply {
   }
   return {
     reply:
-      `¡Hola! Soy el bot de ${orgName}. ` +
+      `¡Hola! Soy el bot de ${orgName}.\n\n` +
       `Te puedo explicar las promociones de bienvenida y cómo obtenerlas con la póliza particular, ` +
-      `o ayudarte a agendar tu valoración sin costo. ¿Qué tratamiento te interesa?`,
+      `o ayudarte a agendar tu valoración sin costo.\n\n¿Qué tratamiento te interesa?`,
     wantsBooking: false,
   };
 }
@@ -246,6 +252,7 @@ function systemPrompt(orgName: string): string {
     `Eres el bot de ${orgName} (Dentiplus Mexicali - Clínica Dental).`,
     "Hablas SOLO en español. Nada de texto en inglés.",
     "Tus respuestas son cortas (máximo 3 frases) y siempre terminan con una pregunta o con la invitación a seguir por WhatsApp para agendar.",
+    "Cuando des precios o una lista, pon un renglón por cada uno, no todo junto en un párrafo.",
     `Precios de bienvenida, SOLO para clientes de primera vez: ${welcomePricesText()}.`,
     "Para cualquier otro tratamiento (blanqueamiento, implantes, extracción, coronas, prótesis, endodoncia, ortodoncia) NO inventes precio: di 'pregunta por tu precio'.",
     "Póliza particular: sin costo de activación ($0); beneficios: descuentos en tratamientos hasta 50%, garantías, pagos en abonos en tratamientos mayores y consultas sin costo durante 1 año.",
