@@ -7,18 +7,25 @@
 // - Si tenía google_event_id y Google está conectado, se borra el
 //   evento de Google Calendar. Si borrar en Google falla, la cita
 //   igual se borra de Supabase y la respuesta lo dice (no se finge).
+// - Después del borrado en la nube, se limpia la fila de la hoja de
+//   promotores (best-effort, como cancel-public): si la hoja no
+//   responde o no encuentra la fila, el borrado en Vincimia igual se
+//   completa con ok:true y la respuesta dice qué pasó en la hoja.
 // - La copia local del aparato la quita el panel después de que el
 //   servidor responde que sí; si el servidor falla, el panel conserva
 //   la copia local y muestra el error en palabras normales.
 // - Si la cita ya no existe en Supabase, el borrado ya está hecho:
 //   se responde ok (idempotente) para que el panel quite también su
-//   copia local. Sin fila no hay evento de Google que borrar.
+//   copia local. Sin fila no hay evento de Google que borrar ni datos
+//   para limpiar en la hoja.
 
 export const runtime = "edge";
 
 import { supabaseServer } from "@/lib/supabase";
+import { clinicDateOf, clinicTimeOf } from "@/lib/clinic-time";
 import { deleteGoogleEvent, refreshGoogleAccessToken } from "@/lib/google";
-import { loadOrg } from "@/lib/server-appointments";
+import { loadAppointmentFull, loadOrg } from "@/lib/server-appointments";
+import { deleteSheetRow, parsePatientSlot } from "@/lib/manage-sheets";
 
 export async function DELETE(req: Request) {
   const supabase = supabaseServer();
@@ -65,6 +72,8 @@ export async function DELETE(req: Request) {
       message: "La cita ya no estaba en la nube.",
     });
   }
+  // Datos de la hoja ANTES de borrar (después ya no existen).
+  const full = await loadAppointmentFull(supabase, organizationId, appointmentId);
   // Si tenía evento en Google, se borra primero para que no quede
   // colgado en el calendario de la clínica.
   let googleDeleted = false;
@@ -92,10 +101,25 @@ export async function DELETE(req: Request) {
   if (deleteError) {
     return Response.json({ ok: false, message: deleteError.message }, { status: 500 });
   }
+  // Fila de la hoja (best-effort): el borrado en Vincimia ya está
+  // hecho; si la hoja falla, la respuesta lo dice sin bloquear nada.
+  let sheet: { ok: boolean; message?: string };
+  if (full) {
+    const r = await deleteSheetRow(organizationId, secret, {
+      patient_name: full.contactName,
+      start_date: clinicDateOf(full.start_time),
+      start_time: clinicTimeOf(full.start_time),
+      patient_slot: parsePatientSlot(full.notes),
+    });
+    sheet = r.ok ? { ok: true } : { ok: false, message: r.message };
+  } else {
+    sheet = { ok: false, message: "No se pudo leer la cita para limpiar la hoja." };
+  }
   return Response.json({
     ok: true,
     message: "Cita eliminada.",
     google_deleted: googleDeleted,
     google_note: googleNote || undefined,
+    sheet,
   });
 }
