@@ -10,6 +10,9 @@
 
 "use client";
 
+// Cloudflare Pages (next-on-pages) exige runtime edge en las rutas dinámicas.
+export const runtime = "edge";
+
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { ClinicBookingHeader } from "@/components/BookingDesign";
