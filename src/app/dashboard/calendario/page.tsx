@@ -166,6 +166,16 @@ export default function CalendarioPage() {
 
   useEffect(() => {
     setData(loadStore());
+    // Al abrir, baja las citas de la nube: las del link público
+    // (hechas en otro navegador) aparecen sin pulsar Sincronizar.
+    // Si no hay conexión, se sigue con lo del aparato, sin avisos.
+    if (supabaseConfigured()) {
+      syncDown(loadStore())
+        .then(() => setData(loadStore()))
+        .catch(() => {
+          // Sin conexión se sigue con lo del aparato.
+        });
+    }
   }, []);
 
   const days: Date[] = useMemo(() => {

@@ -14,7 +14,7 @@ import {
 } from "@/components/SheetsPush";
 import { pushAppointmentToSheets } from "@/lib/sheets-push";
 import { confirmationMessage, reviewRequestMessage } from "@/lib/messages";
-import { isCloudId } from "@/lib/cloud-sync";
+import { isCloudId, syncDown } from "@/lib/cloud-sync";
 import { notifyAppointmentStatus, notifyGroupNoticed } from "@/lib/notify-channels";
 import { supabaseConfigured } from "@/lib/supabase";
 import {
@@ -66,6 +66,16 @@ export default function AgendaPage() {
 
   useEffect(() => {
     setData(loadStore());
+    // Al abrir, baja las citas de la nube: las del link público
+    // (hechas en otro navegador) aparecen sin pulsar Sincronizar.
+    // Si no hay conexión, se sigue con lo del aparato, sin avisos.
+    if (supabaseConfigured()) {
+      syncDown(loadStore())
+        .then(() => setData(loadStore()))
+        .catch(() => {
+          // Sin conexión se sigue con lo del aparato.
+        });
+    }
   }, []);
 
   if (!data) return <p className="text-slate-500">Cargando agenda…</p>;
