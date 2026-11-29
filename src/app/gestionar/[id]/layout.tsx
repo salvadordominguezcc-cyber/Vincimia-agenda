@@ -2,11 +2,13 @@
 // La página es client component (no puede exportar metadata), así que
 // la metadata vive en este layout del segmento. Solo afecta a
 // /gestionar/[id]: el metadata global de Vincimia Agenda no se toca.
-// og:image es el banner 1200x630 de Dr. Denti (public/dentiplus-og.jpg).
+// og:image es la imagen 1200x630 de Dr. Denti anotando citas en el
+// escritorio (public/dentiplus-gestion-og.jpg), elegida por Salvador
+// 2026-11-29. La de reserva sigue con el avatar (dentiplus-og.jpg).
 
 import type { Metadata } from "next";
 
-const OG_IMAGE = "https://vincimia-agenda.pages.dev/dentiplus-og.jpg";
+const OG_IMAGE = "https://vincimia-agenda.pages.dev/dentiplus-gestion-og.jpg";
 
 export async function generateMetadata({
   params,
