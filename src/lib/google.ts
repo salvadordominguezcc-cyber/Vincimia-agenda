@@ -38,7 +38,9 @@ export function googleConfigured(): boolean {
 export function siteUrl(): string {
   return (
     process.env.NEXT_PUBLIC_SITE_URL ?? "https://vincimia-agenda.pages.dev"
-  ).replace(/\/$/, "");
+  )
+    .trim()
+    .replace(/\/$/, "");
 }
 
 export function googleRedirectUri(): string {
