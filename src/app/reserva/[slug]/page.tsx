@@ -72,8 +72,33 @@ export default function ReservaPage({
   /** Datos de la tarjeta "TU CITA" que se muestra al registrarse:
    *  solo valores reales de la reserva y del negocio, nada inventado. */
   const [doneCard, setDoneCard] = useState<AppointmentCardData | null>(null);
+  /** Promotora del link (?promotora=<nombre>): solo marca la cita
+   *  con su nombre para saber quién la trajo. No es registro de
+   *  promotoras ni comisiones: cualquier nombre vale, sin código
+   *  por promotora. Vacío = link normal, sin promotora. */
+  const [promoterName, setPromoterName] = useState("");
+
+  /** Lee ?promotora= del link: solo letras (con acentos), espacios
+   *  y guiones, máximo 40 caracteres. Cualquier otro valor se
+   *  ignora y el link se comporta como siempre. */
+  const promoterFromLink = () => {
+    try {
+      const raw = new URLSearchParams(window.location.search)
+        .get("promotora")
+        ?.trim();
+      if (!raw) return "";
+      if (!/^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ \-']{0,39}$/.test(raw)) return "";
+      return raw
+        .split(/(\s+|-)/)
+        .map((p) => (p ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : p))
+        .join("");
+    } catch {
+      return "";
+    }
+  };
 
   useEffect(() => {
+    setPromoterName(promoterFromLink());
     const d = loadStore();
     setData(d);
     setServiceId(d.services[0]?.id ?? "");
@@ -159,6 +184,11 @@ export default function ReservaPage({
       return;
     }
     // 1) Se guarda aquí mismo (anti-empalme local, como antes).
+    // Si el link trae ?promotora=, la cita queda marcada con su
+    // nombre en la nota, aquí y en la nube.
+    const promoterNote = promoterName
+      ? `[Promotora: ${promoterName}]`
+      : undefined;
     const result = createAppointment(data, {
       clientName,
       clientPhone: fullPhone,
@@ -166,6 +196,7 @@ export default function ReservaPage({
       date,
       time,
       promoterId: null,
+      notes: promoterNote,
       source: "vincimia_link",
       doctorId: doctorId || null,
     });
@@ -198,6 +229,10 @@ export default function ReservaPage({
           time,
           doctor_id: doctorId || null,
           doctor_name: doctor?.name ?? null,
+          // Promotora del link (si el link la trae): la nota queda
+          // en la cita de la nube y así se ve en el panel y en la
+          // hoja al sincronizar.
+          notes: promoterNote,
           // La duración del servicio en este aparato: si en la nube
           // no existe un servicio con ese nombre, el servidor usa
           // esta duración y no adivina 45 min.
@@ -259,6 +294,11 @@ export default function ReservaPage({
         ) : (
           <>
             <ClinicBookingHeader org={data.org} />
+            {promoterName && (
+              <p className="text-center text-sm text-slate-500">
+                Llegaste por {promoterName}
+              </p>
+            )}
             {conflict && (
               <p className="flex items-start gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-800">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
