@@ -190,6 +190,10 @@ export interface AppointmentForGoogle {
   /** Nombre del promotor que trajo la cita (por defecto Salvador). */
   promoterName?: string | null;
   source?: string | null;
+  /** Link de gestión de la cita (cancelar o reagendar, con código).
+   *  Va en la descripción del evento para que la recepción lo tenga
+   *  a la mano cuando cancela o reagenda en Google. */
+  manageLink?: string | null;
   orgName: string;
   siteUrl: string;
 }
@@ -284,6 +288,9 @@ export function googleEventBody(appt: AppointmentForGoogle): Record<string, unkn
     `Estado: ${appt.status}\n` +
     (appt.notes ? `Notas: ${appt.notes}\n` : "") +
     (waLink ? `Hablar con el cliente: ${waLink}\n` : "") +
+    (appt.manageLink
+      ? `Gestionar esta cita (cancelar o reagendar): ${appt.manageLink}\n`
+      : "") +
     `Ver en la agenda: ${appt.siteUrl}/dashboard`;
   return {
     summary,

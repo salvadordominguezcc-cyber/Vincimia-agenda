@@ -76,6 +76,84 @@ export async function POST(req: Request) {
     return Response.json({ ok: false, message: "Secreto inválido." }, { status: 401 });
   }
 
+  // Acción "delete" (desde el link de gestión: cancelar/reagendar):
+  // limpia la fila del paciente en la hoja. No usa appointment_id:
+  // vienen patient_name + start_date + start_time explícitos.
+  // Antes de llamar, se revisa que el receptor desplegado ya tenga
+  // la acción (su doGet devuelve actions): el receptor viejo la
+  // ignora y la trataría como escritura, así que sin esta revisión
+  // un cancelado escribiría la fila en vez de borrarla.
+  if (String(body.action ?? "") === "delete") {
+    const delPatient = String(body.patient_name ?? "").trim();
+    const delDate = String(body.start_date ?? "").trim();
+    const delTime = String(body.start_time ?? "").trim();
+    if (!delPatient || !delDate || !delTime) {
+      return Response.json(
+        {
+          ok: false,
+          message: "Faltan patient_name, start_date o start_time para borrar en la hoja.",
+        },
+        { status: 400 }
+      );
+    }
+    let receiverInfo: { actions?: unknown } = {};
+    try {
+      const infoRes = await fetch(receiverUrl);
+      receiverInfo = (await infoRes.json()) as { actions?: unknown };
+    } catch {
+      return Response.json(
+        { ok: false, message: "No se pudo contactar al receptor de Sheets." },
+        { status: 502 }
+      );
+    }
+    const actions = Array.isArray(receiverInfo.actions)
+      ? (receiverInfo.actions as unknown[])
+      : [];
+    if (!actions.includes("delete")) {
+      return Response.json(
+        {
+          ok: false,
+          message:
+            "El receptor de la hoja aún no tiene la acción de borrado: falta redeployar la app web del receptor (scripts/apps-script-agenda-a-sheets.gs) en la copia de prueba.",
+        },
+        { status: 200 }
+      );
+    }
+    let receiver: ReceiverResult;
+    try {
+      const res = await fetch(receiverUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          secret: receiverSecret,
+          action: "delete",
+          organization_id: organizationId,
+          patient_name: delPatient,
+          start_date: delDate,
+          start_time: delTime,
+          ...(body.patient_slot ? { patient_slot: body.patient_slot } : {}),
+        }),
+      });
+      receiver = (await res.json()) as ReceiverResult;
+    } catch (e) {
+      return Response.json(
+        { ok: false, message: `No se pudo contactar al receptor de Sheets: ${String(e)}` },
+        { status: 502 }
+      );
+    }
+    if (!receiver.success) {
+      return Response.json(
+        {
+          ok: false,
+          message: receiver.message ?? "El receptor no borró la fila.",
+          receiver,
+        },
+        { status: 200 }
+      );
+    }
+    return Response.json({ ok: true, receiver });
+  }
+
   // Datos de la cita: de Supabase si viene appointment_id, si no del
   // cuerpo (prueba manual). start_time es ISO local, ej. "2026-11-30T10:00:00".
   let patientName = String(body.patient_name ?? "").trim();

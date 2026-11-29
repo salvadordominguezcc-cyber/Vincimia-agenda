@@ -22,6 +22,8 @@ import { formatClinicDate, formatClinicTime } from "./clinic-time";
 import { normalizePhone, sendWhatsAppText, whatsappConfigured } from "./whatsapp";
 import { formatPhoneDisplay } from "./phone";
 import type { ApptFull, OrgRow } from "./server-appointments";
+import { loadOrgSecret, manageToken, manageUrl } from "./manage-token";
+import { siteUrl } from "./google";
 
 /** Teléfono del dueño por defecto (Salvador), solo como último
  *  recurso: 686 114 0969 en México → 526861140969. Se usa solo si no
@@ -46,6 +48,10 @@ export interface OwnerCardInput {
   /** Tipo de póliza + promotor, ej. "NO POLIZA /SALVADOR". Por
    *  defecto "NO POLIZA /SALVADOR" cuando no viene ninguna. */
   policy?: string | null;
+  /** Link de gestión de la cita (cancelar o reagendar, con código):
+   *  va al final de la tarjeta para que la recepción lo tenga a la
+   *  mano. Si no viene, la tarjeta sale igual que antes. */
+  manageLink?: string | null;
 }
 
 /** Texto del FORMATO DE CITA ya lleno, listo para reenviar al grupo
@@ -75,6 +81,9 @@ export function buildOwnerCardText(
     `Póliza: ${policy}`,
     ``,
     `Esta es tu cita, favor de presentar este cuadrito en recepción para que te puedan atender y te respeten promociones.`,
+    ...(input.manageLink
+      ? [``, `Gestionar cita (cancelar o reagendar): ${input.manageLink}`]
+      : []),
   ];
   return lines.join("\n");
 }
@@ -128,7 +137,18 @@ export async function notifyOwnerOfConfirmation(
     return { done: false, to: null, reason: "El bot está apagado para este negocio." };
   }
   const to = await resolveOwnerPhone(supabase, org.id);
-  const text = buildOwnerCardText(org.name, appt, input);
+  // Link de gestión al final de la tarjeta (best-effort: si no hay
+  // secreto, la tarjeta sale igual que antes, sin el link).
+  let manageLink: string | null = null;
+  try {
+    const secret = await loadOrgSecret(supabase, org.id);
+    if (secret) {
+      manageLink = manageUrl(siteUrl(), appt.id, await manageToken(appt.id, secret));
+    }
+  } catch {
+    manageLink = null;
+  }
+  const text = buildOwnerCardText(org.name, appt, { ...input, manageLink });
   try {
     const messageId = await sendWhatsAppText(to, text);
     return { done: true, to, messageId };

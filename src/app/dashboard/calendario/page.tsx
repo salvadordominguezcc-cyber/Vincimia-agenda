@@ -33,6 +33,7 @@ import {
 import { DoctorChip, textOnColor } from "@/components/DoctorChip";
 import { GroupNoticeToggle } from "@/components/GroupNotice";
 import { SheetsPushButton } from "@/components/SheetsPush";
+import { ManageLinkButton } from "@/components/ManageLinkButton";
 import { confirmationMessage, reviewRequestMessage } from "@/lib/messages";
 import { notifyAppointmentStatus, notifyGroupNoticed } from "@/lib/notify-channels";
 import { isCloudId, syncDown } from "@/lib/cloud-sync";
@@ -661,6 +662,16 @@ export default function CalendarioPage() {
                   selected.status === "cancelled" ||
                   selected.status === "conflict"
                 }
+              />
+              {/* Link de gestión (cancelar / reagendar): se copia para
+                  pegarlo donde se necesite; el link vive también en la
+                  descripción del evento de Google. */}
+              <ManageLinkButton
+                key={`manage-${selected.id}`}
+                organizationId={data.org.id}
+                secret={data.org.excel_webhook_secret}
+                appointmentId={selected.id}
+                disabled={!isCloudId(selected.id)}
               />
               <Button
                 size="sm"

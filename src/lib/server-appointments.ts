@@ -24,6 +24,7 @@ import {
   whatsappConfigured,
 } from "./whatsapp";
 import { reviewRequestText, reviewUrlFor } from "./reviews";
+import { loadOrgSecret, manageToken, manageUrl } from "./manage-token";
 
 export interface OrgRow {
   id: string;
@@ -283,7 +284,11 @@ export async function queueReviewRequest(
   return result;
 }
 
-function toGoogleAppt(org: OrgRow, appt: ApptFull): AppointmentForGoogle {
+function toGoogleAppt(
+  org: OrgRow,
+  appt: ApptFull,
+  manageLink?: string | null
+): AppointmentForGoogle {
   return {
     id: appt.id,
     start_time: appt.start_time,
@@ -298,6 +303,7 @@ function toGoogleAppt(org: OrgRow, appt: ApptFull): AppointmentForGoogle {
     policy: appt.policy,
     promoterName: appt.promoterName,
     source: appt.source,
+    manageLink: manageLink ?? null,
     orgName: org.name,
     siteUrl: siteUrl(),
   };
@@ -343,7 +349,17 @@ export async function pushAppointmentToGoogle(
     return { done: false, reason: `No se pudo renovar la sesión de Google: ${String(e)}` };
   }
   const calendarId = org.google_calendar_id || "primary";
-  const gAppt = toGoogleAppt(org, appt);
+  // Link de gestión en la descripción del evento (solo al crear o
+  // actualizar; al cancelar el evento se borra y no hace falta).
+  // Si no hay secreto, el evento se crea igual, sin el link.
+  let manageLink: string | null = null;
+  if (appt.status !== "cancelled") {
+    const secret = await loadOrgSecret(supabase, org.id);
+    if (secret) {
+      manageLink = manageUrl(siteUrl(), appt.id, await manageToken(appt.id, secret));
+    }
+  }
+  const gAppt = toGoogleAppt(org, appt, manageLink);
   try {
     if (appt.status === "cancelled") {
       if (!appt.google_event_id) return { done: true, action: "skipped", eventId: null };

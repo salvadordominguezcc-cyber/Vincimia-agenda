@@ -28,6 +28,10 @@
 //     success:false, status:"full".
 //   - Si el día o la hora no existen en la pestaña, NO escribe nada y
 //     responde success:false, status:"not_found".
+//   - Acción "delete" (desde Vincimia: cancelar o reagendar): limpia
+//     el lugar del paciente en esa fila. Si viene patient_slot (1/2),
+//     limpia ese lugar; si no, busca el lugar cuyo nombre coincida
+//     con el paciente. Nunca borra la fila entera: la hora queda.
 //   - Cada intento (escrito, lleno o no encontrado) queda en la pestaña
 //     AUDITORIA - DENTIPLUS MEXICALI, que se crea sola si no existe
 //     y queda oculta.
@@ -165,7 +169,8 @@ function doGet() {
     ok: true,
     service: "vincimia-agenda-a-sheets",
     sheet: CONFIG.SHEET_NAME,
-    configured: CONFIG.SECRET !== ""
+    configured: CONFIG.SECRET !== "",
+    actions: ["write", "delete"]
   });
 }
 
@@ -225,10 +230,19 @@ function doPost(e) {
   // getDisplayValues, no getValues: las horas son objetos Date de 1899
   // que Apps Script no reconoce como Date y mueven la hora 12 minutos.
   // El texto visible ("9:30", "10:00") es el que se compara.
+  // OJO 2026-11-28: las horas de la tarde se ven como "2:00"…"5:00"
+  // (12 h, sin PM) y toMinutes las leía como AM (4:00 → 240 min), así
+  // que ninguna cita de la tarde encontraba su fila. Después de ver
+  // las 12:00, toda hora menor es PM (+12 h).
   var hours = sheet.getRange(block.first, 1, block.last - block.first + 1, 1).getDisplayValues();
   var row = null;
+  var sawNoon = false;
   for (var i = 0; i < hours.length; i++) {
-    if (toMinutes(hours[i][0]) === targetMinutes) {
+    var mins = toMinutes(hours[i][0]);
+    if (mins === null) continue;
+    if (mins === 720) sawNoon = true;
+    if (sawNoon && mins < 720) mins += 720;
+    if (mins === targetMinutes) {
       row = block.first + i;
       break;
     }
@@ -236,12 +250,56 @@ function doPost(e) {
   if (!row) {
     // Depuración temporal: deja en auditoría qué vio el receptor.
     var debugHours = [];
+    var dbgNoon = false;
     for (var j = 0; j < hours.length; j++) {
       var hv = hours[j][0];
-      debugHours.push("fila " + (block.first + j) + ": tipo=" + (hv instanceof Date ? "Date" : typeof hv) + " valor=" + String(hv) + " min=" + toMinutes(hv));
+      var dm = toMinutes(hv);
+      if (dm === 720) dbgNoon = true;
+      if (dbgNoon && dm !== null && dm < 720) dm += 720;
+      debugHours.push("fila " + (block.first + j) + ": tipo=" + (hv instanceof Date ? "Date" : typeof hv) + " valor=" + String(hv) + " min=" + dm);
     }
     logAudit(ss, body, "not_found", "Hora " + startTime + " no existe ese día. Bloque " + block.first + "-" + block.last + ", día semana=" + weekday + ". Visto: " + debugHours.join(" | "));
     return json({ success: false, status: "not_found", message: "Esa hora no existe en la agenda de ese día." });
+  }
+
+  // Acción "delete" (desde Vincimia: cancelar o reagendar una cita):
+  // limpia el lugar del paciente en esa fila. Si viene patient_slot
+  // (1/2), limpia ese lugar; si no, busca el lugar cuyo nombre
+  // coincida con el paciente. Nunca borra la fila entera: la hora
+  // (columna A) queda para la siguiente cita.
+  if (String(body.action || "") === "delete") {
+    var slotToClear = null;
+    var slotNum = parseInt(body.patient_slot, 10);
+    if (slotNum === 1 || slotNum === 2) {
+      slotToClear = slotNum;
+    } else {
+      var n1 = String(sheet.getRange(row, 2).getValue() || "").trim().toLowerCase();
+      var n2 = String(sheet.getRange(row, 5).getValue() || "").trim().toLowerCase();
+      var want = patientName.toLowerCase();
+      if (n1 && n1 === want) slotToClear = 1;
+      else if (n2 && n2 === want) slotToClear = 2;
+    }
+    if (!slotToClear) {
+      logAudit(ss, body, "not_found", "Borrar: el paciente no está en la fila " + row + ".");
+      return json({ success: false, status: "not_found", message: "Ese paciente no está en esa fila de la hoja." });
+    }
+    if (slotToClear === 1) {
+      sheet.getRange(row, 2, 1, 3).clearContent(); // B-D Paciente 1
+    } else {
+      sheet.getRange(row, 5, 1, 3).clearContent(); // E-G Paciente 2
+    }
+    var detailDel = "Borrado de fila " + row + ", Paciente " + slotToClear + ".";
+    logAudit(ss, body, "deleted", detailDel);
+    return json({
+      success: true,
+      status: "deleted",
+      message: detailDel,
+      row: row,
+      slot: slotToClear,
+      patient: patientName,
+      start_date: startDate,
+      start_time: startTime
+    });
   }
 
   // 4. Paciente 1 si está libre, si no Paciente 2. Nunca sobrescribir.

@@ -70,6 +70,7 @@ function overlaps(
 }
 
 interface WallAppt {
+  id: string;
   start: Date;
   end: Date;
 }
@@ -77,7 +78,7 @@ interface WallAppt {
 /** Citas que bloquean un día, en hora de pared (las de Supabase
  *  vienen en UTC y la nueva se lee tal cual: misma conversión que
  *  checkCloudOverlap en server-booking.ts). */
-async function listBlockingForDay(
+export async function listBlockingForDay(
   supabase: SupabaseClient,
   org: CloudOrg,
   fecha: string
@@ -85,12 +86,13 @@ async function listBlockingForDay(
   const range = clinicDayRange(fecha);
   const { data } = await supabase
     .from("appointments")
-    .select("start_time, end_time")
+    .select("id, start_time, end_time")
     .eq("organization_id", org.id)
     .in("status", BLOCKING_STATUSES)
     .gte("start_time", range.start)
     .lte("start_time", range.end);
   return (data ?? []).map((a) => ({
+    id: (a as { id: string }).id,
     start: new Date(
       clinicWallISO((a as { start_time: string }).start_time)
     ),
@@ -267,6 +269,53 @@ export async function consultarHuecos(
     };
   }
   return { ok: true, fecha, servicio, huecos };
+}
+
+/** Horarios libres para REAGENDAR una cita (link de gestión).
+ *  Misma regla que consultarHuecos (Paciente 1 y 2, descanso,
+ *  última cita 12:00/17:00, solo horas futuras hoy), pero para una
+ *  organización cualquiera y SIN contar la propia cita que se mueve
+ *  (si no, su propio horario saldría ocupado). Devuelve TODOS los
+ *  huecos libres del día, ordenados por hora. */
+export async function huecosParaReagendar(
+  supabase: SupabaseClient,
+  org: CloudOrg,
+  fecha: string,
+  durationMinutes: number,
+  excludeAppointmentId?: string | null
+): Promise<Hueco[]> {
+  const existing = (await listBlockingForDay(supabase, org, fecha)).filter(
+    (a) => !excludeAppointmentId || a.id !== excludeAppointmentId
+  );
+  const isToday = fecha === todayClinic();
+  const nowMin = toMin(nowClinicHHMM()) + 30; // margen para llegar
+  const candidatos: string[] = [];
+  for (let h = 9; h <= 12; h++) {
+    for (const m of [0, 30])
+      candidatos.push(`${String(h).padStart(2, "0")}:${m === 0 ? "00" : "30"}`);
+  }
+  for (let h = 14; h <= 17; h++) {
+    for (const m of [0, 30])
+      candidatos.push(`${String(h).padStart(2, "0")}:${m === 0 ? "00" : "30"}`);
+  }
+  const huecos: Hueco[] = [];
+  for (const hhmm of candidatos) {
+    const startMin = toMin(hhmm);
+    if (isToday && startMin <= nowMin) continue;
+    const slot = checkVoiceSlot(
+      existing,
+      org,
+      `${fecha}T${hhmm}:00`,
+      durationMinutes
+    );
+    if (!slot.ok) continue;
+    huecos.push({
+      hora_inicio: hhmm,
+      hora_fin: endHHMM(hhmm, durationMinutes),
+      lugar: slot.lugar,
+    });
+  }
+  return huecos;
 }
 
 // --- Resumen en voz alta (español, para que el agente lo lea tal cual) ---
