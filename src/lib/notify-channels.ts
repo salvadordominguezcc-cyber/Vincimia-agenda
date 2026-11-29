@@ -53,3 +53,27 @@ export function notifyGroupNoticed(
     }),
   }).catch(() => undefined);
 }
+
+/** Quita en la nube la marca "Revisar" de una cita (el panel, cuando
+ *  Salvador ya revisó por qué se borró su fila en la hoja). Solo quita
+ *  la marca de las notas: no cambia el estado ni toca Google ni la
+ *  hoja. Fire-and-forget, como el aviso al grupo. */
+export function notifyReviewCleared(
+  organizationId: string,
+  secret: string,
+  appointmentId: string
+): void {
+  if (!organizationId || !secret || !appointmentId) return;
+  fetch("/api/sheets/notify-delete", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${secret}`,
+    },
+    body: JSON.stringify({
+      organization_id: organizationId,
+      appointment_id: appointmentId,
+      action: "clear",
+    }),
+  }).catch(() => undefined);
+}

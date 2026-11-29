@@ -23,19 +23,23 @@ import {
   fmtTime,
   isFirstVisit,
   isGroupNotified,
+  isMarkedForReview,
   loadStore,
   proposeTimes,
+  REVIEW_MARK,
   serviceName,
   setGroupNotified,
+  setNotes,
   setStatus,
   type StoreData,
 } from "@/lib/store";
 import { DoctorChip, textOnColor } from "@/components/DoctorChip";
 import { GroupNoticeToggle } from "@/components/GroupNotice";
+import { ReviewMark } from "@/components/ReviewMark";
 import { SheetsPushButton } from "@/components/SheetsPush";
 import { ManageLinkButton } from "@/components/ManageLinkButton";
 import { confirmationMessage, reviewRequestMessage } from "@/lib/messages";
-import { notifyAppointmentStatus, notifyGroupNoticed } from "@/lib/notify-channels";
+import { notifyAppointmentStatus, notifyGroupNoticed, notifyReviewCleared } from "@/lib/notify-channels";
 import { isCloudId, syncDown } from "@/lib/cloud-sync";
 import { supabaseConfigured } from "@/lib/supabase";
 import { SOURCE_LABEL, SPECIALTY_LABEL, STATUS_EMOJI, STATUS_LABEL, money, type Appointment, type SourceType, type StatusType } from "@/lib/types";
@@ -309,6 +313,19 @@ export default function CalendarioPage() {
     setData(setGroupNotified({ ...data }, id, nextValue));
     if (supabaseConfigured() && isCloudId(id)) {
       notifyGroupNoticed(data.org.id, data.org.excel_webhook_secret, id, nextValue);
+    }
+  };
+
+  // Quita la marca "Revisar" cuando Salvador ya revisó por qué se
+  // borró la fila en la hoja. Solo quita la marca de las notas.
+  const clearReviewMark = (id: string) => {
+    const appt = data.appointments.find((a) => a.id === id);
+    if (!appt || !appt.notes) return;
+    const notes =
+      appt.notes.replace(REVIEW_MARK, "").replace(/\s{2,}/g, " ").trim() || null;
+    setData(setNotes({ ...data }, id, notes));
+    if (supabaseConfigured() && isCloudId(id)) {
+      notifyReviewCleared(data.org.id, data.org.excel_webhook_secret, id);
     }
   };
 
@@ -597,6 +614,12 @@ export default function CalendarioPage() {
                 onToggle={() => toggleGroupNotice(selected.id)}
               />
             </p>
+            {isMarkedForReview(selected) && (
+              <p>
+                <strong>Revisión:</strong>{" "}
+                <ReviewMark onClear={() => clearReviewMark(selected.id)} />
+              </p>
+            )}
             {selected.status === "on_hold" && (
               <div className="rounded-lg bg-violet-50 p-3">
                 <p className="font-medium text-violet-900">

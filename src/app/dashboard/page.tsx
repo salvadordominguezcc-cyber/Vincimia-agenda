@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { DoctorChip } from "@/components/DoctorChip";
 import { GroupNoticeToggle } from "@/components/GroupNotice";
+import { ReviewMark } from "@/components/ReviewMark";
 import {
   describePushResult,
   pushOutcomeText,
@@ -15,7 +16,7 @@ import {
 import { pushAppointmentToSheets } from "@/lib/sheets-push";
 import { confirmationMessage, reviewRequestMessage } from "@/lib/messages";
 import { isCloudId, syncDown } from "@/lib/cloud-sync";
-import { notifyAppointmentStatus, notifyGroupNoticed } from "@/lib/notify-channels";
+import { notifyAppointmentStatus, notifyGroupNoticed, notifyReviewCleared } from "@/lib/notify-channels";
 import { supabaseConfigured } from "@/lib/supabase";
 import {
   confirmAppointment,
@@ -25,11 +26,14 @@ import {
   doctorName,
   fmtTime,
   isGroupNotified,
+  isMarkedForReview,
   loadStore,
   proposeTimes,
   resetDemo,
+  REVIEW_MARK,
   serviceName,
   setGroupNotified,
+  setNotes,
   setStatus,
   type StoreData,
 } from "@/lib/store";
@@ -176,6 +180,20 @@ export default function AgendaPage() {
     setData(setGroupNotified({ ...data }, id, nextValue));
     if (supabaseConfigured() && isCloudId(id)) {
       notifyGroupNoticed(data.org.id, data.org.excel_webhook_secret, id, nextValue);
+    }
+  };
+
+  // Quita la marca "Revisar" cuando Salvador ya revisó por qué se
+  // borró la fila en la hoja. Solo quita la marca de las notas: la
+  // cita sigue como estaba (no se borra ni se cambia su estado).
+  const clearReviewMark = (id: string) => {
+    const appt = data.appointments.find((a) => a.id === id);
+    if (!appt || !appt.notes) return;
+    const notes =
+      appt.notes.replace(REVIEW_MARK, "").replace(/\s{2,}/g, " ").trim() || null;
+    setData(setNotes({ ...data }, id, notes));
+    if (supabaseConfigured() && isCloudId(id)) {
+      notifyReviewCleared(data.org.id, data.org.excel_webhook_secret, id);
     }
   };
 
@@ -426,6 +444,11 @@ export default function AgendaPage() {
                       onToggle={() => toggleGroupNotice(a.id)}
                     />
                   </p>
+                  {isMarkedForReview(a) && (
+                    <p className="mt-1">
+                      <ReviewMark onClear={() => clearReviewMark(a.id)} />
+                    </p>
+                  )}
                   {sheetResults[a.id] && (
                     <p
                       className={cn(

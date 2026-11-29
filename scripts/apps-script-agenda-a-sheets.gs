@@ -36,6 +36,24 @@
 //     AUDITORIA - DENTIPLUS MEXICALI, que se crea sola si no existe
 //     y queda oculta.
 //
+// DIRECCIÓN CONTRARIA — AVISO DE BORRADO (hoja → Vincimia, onEdit):
+//   Cuando alguien BORRA (limpia) el nombre de un paciente en la hoja,
+//   el disparador instalable onEdit avisa a Vincimia
+//   (POST /api/sheets/notify-delete). Vincimia SOLO marca la cita
+//   para revisar ("[Revisar: borrado en la hoja]" en sus notas):
+//   NUNCA la borra, NUNCA cambia su estado y NUNCA toca su evento
+//   de Google. Si una promotora borra una celda por accidente, la
+//   cita sigue viva y Salvador la revisa en el panel (insignia
+//   "Revisar" + botón "Quitar marca").
+//   - Solo se avisa cuando la celda del nombre (B o E) queda VACÍA.
+//     Cambiar un nombre por otro no avisa.
+//   - La fecha sale de la semana EN CURSO (la pestaña es una plantilla
+//     semanal que se reusa: el día de la fila + el lunes de esta semana).
+//   - Hace falta el disparador INSTALABLE: un onEdit simple no puede
+//     llamar a webhooks externos. Se crea UNA VEZ con crearDisparador()
+//     (abajo): ejecútala desde el editor (▶) y acepta los permisos.
+//     Los cambios que hace el propio script (doPost) no disparan onEdit.
+//
 // CÓMO INSTALARLO (lo hace el dueño, una vez):
 //   1. Haz una COPIA de la hoja original y conviértela a Google Sheets
 //      (Archivo → Guardar como hoja de cálculo de Google). La prueba
@@ -77,7 +95,16 @@ var CONFIG = {
   AUDIT_SHEET_NAME: "AUDITORIA - DENTIPLUS MEXICALI",
   // Secreto compartido con Agenda (Cloudflare: SHEETS_RECEIVER_SECRET).
   // VACÍO = el receptor rechaza todo: hay que ponerlo antes de probar.
-  SECRET: ""
+  SECRET: "",
+  // --- Aviso de borrado hoja → Vincimia (onEdit, ver abajo) -------------
+  // URL del aviso a Vincimia (no cambiar).
+  NOTIFY_URL: "https://vincimia-agenda.pages.dev/api/sheets/notify-delete",
+  // Secreto de la organización para avisar a Vincimia. Es el MISMO
+  // excel_webhook_secret que usa el panel y el script hoja→Agenda
+  // (API_SECRET_KEY). VACÍO = no se avisa nada (el resto sigue igual).
+  NOTIFY_SECRET: "",
+  // ID de la organización piloto (no es secreto; no cambiar).
+  ORGANIZATION_ID: "11111111-1111-1111-1111-111111111111"
 };
 // -----------------------------------------------------------------------------
 
@@ -339,4 +366,166 @@ function doPost(e) {
     start_date: startDate,
     start_time: startTime
   });
+}
+
+// ============================================================================
+// AVISO DE BORRADO hoja → Vincimia (disparador INSTALABLE)
+// ============================================================================
+
+/** Crea el disparador instalable (UNA VEZ, desde el editor: ejecuta
+ *  esta función con ▶ y acepta los permisos). Sin él, el aviso no
+ *  puede llamar al webhook de Vincimia: un onEdit simple no tiene
+ *  permiso para UrlFetchApp. Si ya existía uno, se borra y se crea
+ *  de nuevo para no duplicar avisos. La función se llama
+ *  avisarBorrado (no onEdit) a propósito: si existiera además un
+ *  onEdit simple con el mismo nombre, el aviso se ejecutaría dos
+ *  veces por cada borrado. */
+function crearDisparador() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "avisarBorrado") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger("avisarBorrado")
+    .forSpreadsheet(SpreadsheetApp.getActive())
+    .onEdit()
+    .create();
+  SpreadsheetApp.getUi().alert(
+    "Disparador creado. Cuando se borre un nombre en la pestaña " +
+    CONFIG.SHEET_NAME + ", Vincimia marcará esa cita para revisar."
+  );
+}
+
+/** Lunes de la semana en curso, en la zona horaria de la hoja.
+ *  La pestaña es una plantilla semanal sin fechas: el día de la fila
+ *  (lunes..sábado) + este lunes = la fecha de la cita. */
+function mondayOfThisWeek_() {
+  var tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  var todayStr = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
+  var p = todayStr.split("-");
+  // El día de la semana de una fecha no depende de la zona horaria.
+  var today = new Date(+p[0], +p[1] - 1, +p[2]);
+  var dow = today.getDay(); // 0=domingo..6=sábado
+  var monday = new Date(today);
+  monday.setDate(today.getDate() - ((dow + 6) % 7));
+  return monday;
+}
+
+function formatDate_(d) {
+  var m = d.getMonth() + 1;
+  var day = d.getDate();
+  return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day;
+}
+
+/** Minutos de la hora de una fila (columna A), con la misma
+ *  corrección PM que doPost (las tardes se ven "2:00"…"5:00" sin PM).
+ *  Devuelve null si la fila no tiene hora de cita (comida, CERRADO). */
+function minutesForRow_(sheet, block, row) {
+  var hours = sheet.getRange(block.first, 1, block.last - block.first + 1, 1).getDisplayValues();
+  var sawNoon = false;
+  var target = null;
+  for (var i = 0; i < hours.length; i++) {
+    var mins = toMinutes(hours[i][0]);
+    if (mins === null) continue;
+    if (mins === 720) sawNoon = true;
+    if (sawNoon && mins < 720) mins += 720;
+    if (block.first + i === row) target = mins;
+  }
+  return target;
+}
+
+/** Detector de borrado: lo ejecuta el disparador INSTALABLE
+ *  (crearDisparador). Cuando la celda del nombre de un paciente
+ *  (B = Paciente 1, E = Paciente 2) queda vacía, avisa a Vincimia
+ *  para que marque esa cita para revisar. No borra nada en Vincimia
+ *  ni en Google: solo avisa. Los cambios del propio script no
+ *  disparan el detector, así que doPost no genera avisos. */
+function avisarBorrado(e) {
+  try {
+    if (!CONFIG.NOTIFY_SECRET) return; // Sin secreto, no se avisa.
+    if (!e || !e.range) return;
+    var sheet = e.range.getSheet();
+    if (sheet.getName() !== CONFIG.SHEET_NAME) return;
+
+    var r1 = e.range.getRow();
+    var r2 = e.range.getLastRow();
+    var c1 = e.range.getColumn();
+    var c2 = e.range.getLastColumn();
+    // Nombre anterior solo cuando se editó UNA celda; al borrar varias
+    // celdas a la vez no hay oldValue y el aviso va sin nombre (el
+    // endpoint igual encuentra la cita por día + hora + lugar).
+    var singleCell = (r1 === r2 && c1 === c2);
+    var oldName = singleCell ? String(e.oldValue || "").trim() : "";
+
+    var monday = mondayOfThisWeek_();
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    for (var row = r1; row <= r2; row++) {
+      // ¿En qué bloque (día) cae esta fila?
+      var weekday = null;
+      var block = null;
+      for (var w = 1; w <= 6; w++) {
+        if (row >= DAY_BLOCKS[w].first && row <= DAY_BLOCKS[w].last) {
+          weekday = w;
+          block = DAY_BLOCKS[w];
+          break;
+        }
+      }
+      if (!block) continue; // Encabezados, CERRADO, fuera de la agenda.
+      // Columnas de nombre que se tocaron en esta fila: B=1, E=2.
+      var slots = [];
+      if (c1 <= 2 && c2 >= 2) slots.push(1);
+      if (c1 <= 5 && c2 >= 5) slots.push(2);
+      if (slots.length === 0) continue;
+      var mins = minutesForRow_(sheet, block, row);
+      if (mins === null) continue; // Sin hora (comida, CERRADO).
+      var hh = Math.floor(mins / 60);
+      var mm = mins % 60;
+      var startTime = (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm;
+      var date = new Date(monday);
+      date.setDate(monday.getDate() + (weekday - 1));
+      var startDate = formatDate_(date);
+
+      for (var s = 0; s < slots.length; s++) {
+        var slot = slots[s];
+        var col = slot === 1 ? 2 : 5;
+        var nowEmpty = isEmptyCell(sheet.getRange(row, col).getValue());
+        if (!nowEmpty) continue; // Solo se avisa cuando queda vacía.
+        var payload = {
+          organization_id: CONFIG.ORGANIZATION_ID,
+          patient_name: oldName,
+          start_date: startDate,
+          start_time: startTime,
+          patient_slot: slot
+        };
+        var result = "error";
+        var detail = "";
+        try {
+          var res = UrlFetchApp.fetch(CONFIG.NOTIFY_URL, {
+            method: "post",
+            contentType: "application/json",
+            headers: { Authorization: "Bearer " + CONFIG.NOTIFY_SECRET },
+            payload: JSON.stringify(payload),
+            muteHttpExceptions: true
+          });
+          var out = JSON.parse(res.getContentText() || "{}");
+          if (out.ok && out.marked) {
+            result = "notificado";
+            detail = "Cita marcada para revisar: " + (out.patient || oldName || "") + " " + startDate + " " + startTime + " (Paciente " + slot + ").";
+          } else if (out.ok) {
+            result = "sin_cita";
+            detail = "Vincimia no encontró cita ese día a esa hora: " + (out.message || "");
+          } else {
+            detail = "Vincimia respondió error: " + (out.message || res.getContentText());
+          }
+        } catch (err) {
+          detail = "No se pudo avisar a Vincimia: " + err;
+        }
+        logAudit(ss, payload, result, detail);
+      }
+    }
+  } catch (err) {
+    // El detector nunca debe romper la hoja: si algo falla, se ignora
+    // (el aviso queda sin enviar y la cita sigue como estaba).
+  }
 }

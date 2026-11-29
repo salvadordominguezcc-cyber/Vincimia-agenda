@@ -623,6 +623,34 @@ export function isGroupNotified(a: Appointment): boolean {
   return a.group_notified === true;
 }
 
+/** Marca que se pone en las notas cuando la fila del paciente se borra
+ *  en la hoja de promotores: la cita NO se borra, solo queda para
+ *  revisar (la promotora pudo borrar la celda por accidente). La pone
+ *  el servidor (POST /api/sheets/notify-delete, que tiene su propia
+ *  copia de este texto); el panel solo la muestra y la quita cuando
+ *  Salvador ya revisó. */
+export const REVIEW_MARK = "[Revisar: borrado en la hoja]";
+
+/** ¿Esta cita quedó marcada para revisar porque se borró en la hoja?
+ *  Se busca el prefijo, no el texto exacto, para que la insignia
+ *  sobreviva a un cambio de redacción de la marca. */
+export function isMarkedForReview(a: Appointment): boolean {
+  return typeof a.notes === "string" && a.notes.includes("[Revisar:");
+}
+
+/** Cambia las notas de una cita en el aparato (p. ej. quitar la marca
+ *  de revisión después de revisarla). La nube se actualiza aparte. */
+export function setNotes(data: StoreData, id: string, notes: string | null): StoreData {
+  const next: StoreData = {
+    ...data,
+    appointments: data.appointments.map((a) =>
+      a.id === id ? { ...a, notes } : a
+    ),
+  };
+  saveStore(next);
+  return next;
+}
+
 /** Borra una cita del aparato (localStorage). No toca contactos ni
  *  servicios: solo desaparece la cita. Si la cita también vive en
  *  la nube, hay que borrarla allá con DELETE /api/appointments/delete
