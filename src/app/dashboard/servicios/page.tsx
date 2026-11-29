@@ -75,8 +75,9 @@ export default function ServiciosPage() {
       }
       setMessage("Listo, el servicio quedó guardado también en la nube.");
     } else {
+      // El motivo real viene del servidor: se muestra para no adivinar.
       setError(
-        "Se guardó aquí, pero no se pudo guardar en la nube. Revisa tu conexión e inténtalo de nuevo."
+        `Se guardó aquí, pero no se pudo guardar en la nube. Revisa tu conexión e inténtalo de nuevo. Detalle: ${result.message.replace(/^Error:\s*/, "").trim()}`
       );
     }
   };

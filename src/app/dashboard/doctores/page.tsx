@@ -143,8 +143,16 @@ export default function DoctoresPage() {
     );
   };
 
-  const saveToCloud = async (doctor: Doctor, current: StoreData) => {
-    if (!supabaseConfigured()) return true;
+  /** Quita el prefijo "Error: " que trae el mensaje del servidor, para
+   *  mostrar el detalle tal cual: si la nube falla, el panel dice el
+   *  motivo real en vez de solo "revisa tu conexión". */
+  const cleanDetail = (m: string) => m.replace(/^Error:\s*/, "").trim();
+
+  const saveToCloud = async (
+    doctor: Doctor,
+    current: StoreData
+  ): Promise<{ ok: boolean; detail: string }> => {
+    if (!supabaseConfigured()) return { ok: true, detail: "" };
     const result = await saveDoctorToCloud(current, doctor);
     if (result.ok) {
       const cloud = result.row?.doctor as Doctor | undefined;
@@ -163,9 +171,9 @@ export default function DoctoresPage() {
         saveStore(next);
         setData(next);
       }
-      return true;
+      return { ok: true, detail: "" };
     }
-    return false;
+    return { ok: false, detail: cleanDetail(result.message) };
   };
 
   const save = async (e: React.FormEvent) => {
@@ -208,7 +216,7 @@ export default function DoctoresPage() {
     saveStore(next);
     setData(next);
     setSaving(true);
-    const ok = await saveToCloud(doctor, next);
+    const saved = await saveToCloud(doctor, next);
     setSaving(false);
     setEditingId(null);
     setName("");
@@ -216,11 +224,13 @@ export default function DoctoresPage() {
     setColor(DOCTOR_COLORS[0]);
     setRequiresDeposit(false);
     setSchedule(defaultSchedule());
-    setMessage(
-      ok
-        ? "Listo, el doctor quedó guardado."
-        : "Se guardó aquí, pero no se pudo guardar en la nube. Revisa tu conexión e inténtalo de nuevo."
-    );
+    if (saved.ok) {
+      setMessage("Listo, el doctor quedó guardado.");
+    } else {
+      setError(
+        `Se guardó aquí, pero no se pudo guardar en la nube. Revisa tu conexión e inténtalo de nuevo. Detalle: ${saved.detail}`
+      );
+    }
   };
 
   const setActive = async (doc: Doctor, active: boolean) => {
@@ -231,14 +241,19 @@ export default function DoctoresPage() {
     };
     saveStore(next);
     setData(next);
-    const ok = await saveToCloud(updated, next);
-    setMessage(
-      ok
-        ? active
+    const saved = await saveToCloud(updated, next);
+    if (saved.ok) {
+      setMessage(
+        active
           ? `${doc.name} ya está activo de nuevo.`
           : `${doc.name} quedó pausado y ya no se le agendan citas.`
-        : "Se guardó aquí, pero no se pudo guardar en la nube."
-    );
+      );
+    } else {
+      setError(
+        `Se guardó aquí, pero no se pudo guardar en la nube. Detalle: ${saved.detail}`
+      );
+    }
+    return saved;
   };
 
   /**
@@ -249,7 +264,7 @@ export default function DoctoresPage() {
    */
   const pauseDoctor = async (doc: Doctor) => {
     setConfirmRemoveId(null);
-    await setActive(doc, false);
+    const paused = await setActive(doc, false);
     if (editingId === doc.id) {
       setEditingId(null);
       setName("");
@@ -258,6 +273,9 @@ export default function DoctoresPage() {
       setRequiresDeposit(false);
       setSchedule(defaultSchedule());
     }
+    // Si la nube falló, setActive ya puso el error con el detalle:
+    // no se dice que quedó pausado cuando no se guardó.
+    if (!paused.ok) return;
     setMessage(
       `${doc.name} quedó pausado. Sus citas se conservan y ya no se le agendan citas nuevas. Se puede volver a activar cuando quieras.`
     );
@@ -304,7 +322,7 @@ export default function DoctoresPage() {
     setMessage(
       result.ok
         ? `${doc.name} se eliminó del aparato y de la nube.`
-        : `${doc.name} se quitó de este aparato, pero no se pudo quitar de la nube. Puede volver a aparecer al sincronizar: revisa tu conexión e inténtalo de nuevo.`
+        : `${doc.name} se quitó de este aparato, pero no se pudo quitar de la nube. Puede volver a aparecer al sincronizar: revisa tu conexión e inténtalo de nuevo. Detalle: ${cleanDetail(result.message)}`
     );
   };
 
