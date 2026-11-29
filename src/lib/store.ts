@@ -24,6 +24,7 @@ import type {
   Appointment,
   Contact,
   Doctor,
+  LinkPromoter,
   Organization,
   Promoter,
   PromoterConversation,
@@ -39,6 +40,10 @@ export interface StoreData {
   org: Organization;
   services: Service[];
   promoters: Promoter[];
+  /** Links personalizados de reserva por promotora (pestaña
+   *  Promotores): solo nombre + slug, sin comisiones. Vive solo
+   *  en el aparato; no se sincroniza con la nube. */
+  linkPromoters: LinkPromoter[];
   contacts: Contact[];
   appointments: Appointment[];
   doctors: Doctor[];
@@ -66,11 +71,44 @@ function newId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** Links personalizados que ya se compartieron (no cambiar los
+ *  slugs: Dra. Liz → liz, Yessenia → yessenia). Aparecen al abrir
+ *  la pestaña Promotores por primera vez. */
+export const DEFAULT_LINK_PROMOTERS: LinkPromoter[] = [
+  { id: "lp-liz", name: "Dra. Liz", slug: "liz", created_at: "2026-11-28T00:00:00.000Z" },
+  { id: "lp-yessenia", name: "Yessenia", slug: "yessenia", created_at: "2026-11-28T00:00:00.000Z" },
+];
+
+/** Misma validación que la página de reserva (?promotora=):
+ *  solo letras (con acentos), espacios y guiones, máx. 40. */
+export const PROMOTER_SLUG_RE =
+  /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ \-']{0,39}$/;
+
+/** Deriva el slug del nombre: minúsculas, sin acentos, solo lo
+ *  que acepta la reserva. "Dra. Liz" → "dra liz". El usuario
+ *  puede acortarlo a mano (ej. "liz"). */
+export function slugifyPromoterName(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9 \-']/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40);
+}
+
+/** URL completa del link personalizado de una promotora. */
+export function promoterLinkUrl(slug: string, orgSlug: string, origin: string): string {
+  return `${origin}/reserva/${orgSlug}?promotora=${encodeURIComponent(slug)}`;
+}
+
 function seed(): StoreData {
   return {
     org: DEMO_ORG,
     services: DEMO_SERVICES,
     promoters: DEMO_PROMOTERS,
+    linkPromoters: DEFAULT_LINK_PROMOTERS,
     contacts: DEMO_CONTACTS,
     appointments: DEMO_APPOINTMENTS,
     doctors: DEMO_DOCTORS,
@@ -176,6 +214,9 @@ export function loadStore(): StoreData {
     if (!parsed.reviewRequests) parsed.reviewRequests = [];
     // Los almacenes viejos no tenían conversaciones; arrancan vacías.
     if (!parsed.conversations) parsed.conversations = [];
+    // Migración suave de la pestaña Promotores: los almacenes
+    // viejos no tenían links; arrancan con Dra. Liz y Yessenia.
+    if (!parsed.linkPromoters) parsed.linkPromoters = DEFAULT_LINK_PROMOTERS;
     // Cada día se regeneran las citas de ejemplo para que la Agenda
     // de hoy siempre tenga datos con los que probar el anti-empalme.
     // Salvo que el usuario ya haya borrado los datos de ejemplo en
@@ -190,6 +231,7 @@ export function loadStore(): StoreData {
       const s = seed();
       s.services = parsed.services;
       s.promoters = parsed.promoters;
+      s.linkPromoters = parsed.linkPromoters ?? DEFAULT_LINK_PROMOTERS;
       s.contacts = parsed.contacts;
       s.doctors = parsed.doctors;
       s.org = parsed.org;
@@ -227,6 +269,9 @@ export function clearDemoData(data: StoreData): StoreData {
     ...data,
     services: [],
     promoters: [],
+    // Los links de promotoras NO se borran: son configuración real
+    // (Dra. Liz, Yessenia), no datos de ejemplo.
+    linkPromoters: data.linkPromoters ?? DEFAULT_LINK_PROMOTERS,
     contacts: [],
     appointments: [],
     doctors: [],

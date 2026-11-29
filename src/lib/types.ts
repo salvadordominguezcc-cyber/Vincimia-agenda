@@ -191,6 +191,22 @@ export interface Promoter {
   created_at: string;
 }
 
+/**
+ * Link personalizado de reserva de una promotora (pestaña
+ * Promotores del panel). Solo nombre + slug del link: NO hay
+ * comisiones, ni registro de promotoras, ni estadísticas. El
+ * slug es lo que va en ?promotora=<slug> del link de reserva y
+ * la cita queda marcada con su nombre ([Promotora: X]). No
+ * confundir con el Promoter viejo (módulo eliminado 2026-11-26,
+ * que sí traía comisión): este vive solo en el aparato.
+ */
+export interface LinkPromoter {
+  id: string;
+  name: string;
+  slug: string;
+  created_at: string;
+}
+
 /** Estado de una conversación con el bot unificado. */
 export type ConversationStatus =
   | "conversando"
