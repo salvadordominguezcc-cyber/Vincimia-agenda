@@ -200,6 +200,32 @@ export async function deleteService(
   return { ok: true };
 }
 
+export async function deleteDoctor(
+  supabase: SupabaseClient,
+  organizationId: string,
+  doctorId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const { error } = await supabase
+    .from("doctors")
+    .delete()
+    .eq("id", doctorId)
+    .eq("organization_id", organizationId);
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+/** ¿El error es por una columna que aún no existe en la nube?
+ *  La migración 002 (requires_deposit) no estaba aplicada en el
+ *  proyecto en vivo: sin este reintento, ningún doctor se guardaba
+ *  en la nube aunque el resto estuviera bien. Mismo patrón que
+ *  updateOrgSettings con las migraciones 010/011. */
+function isMissingColumnError(error: unknown, column: string): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: string }).code;
+  const message = String((error as { message?: string }).message ?? "");
+  return code === "42703" || message.includes(column);
+}
+
 export async function upsertDoctor(
   supabase: SupabaseClient,
   organizationId: string,
@@ -227,24 +253,46 @@ export async function upsertDoctor(
     schedule: schedule ?? [],
     active: input.active !== false,
   };
-  const existing = await findByIdOrName(supabase, "doctors", organizationId, input.id, name);
-  if (existing) {
+  // Guardar (actualizar si ya existe por id o por nombre, crear si
+  // no). Si la nube aún no tiene la columna requires_deposit
+  // (migración 002 sin aplicar), el primer intento falla y se
+  // reintenta sin ese dato para no perder todo el guardado.
+  const attempt = async (
+    r: Omit<typeof row, "requires_deposit"> & { requires_deposit?: boolean }
+  ): Promise<{ result: UpsertResult; missingDeposit: boolean }> => {
+    const existing = await findByIdOrName(supabase, "doctors", organizationId, input.id, name);
+    if (existing) {
+      const { data, error } = await supabase
+        .from("doctors")
+        .update(r)
+        .eq("id", String(existing.id))
+        .select("*")
+        .single();
+      if (error) {
+        return {
+          result: { ok: false, error: error.message },
+          missingDeposit: isMissingColumnError(error, "requires_deposit"),
+        };
+      }
+      return { result: { ok: true, row: data as Record<string, unknown>, created: false }, missingDeposit: false };
+    }
     const { data, error } = await supabase
       .from("doctors")
-      .update(row)
-      .eq("id", String(existing.id))
+      .insert({ ...r, ...(input.id && UUID_RE.test(input.id) ? { id: input.id } : {}) })
       .select("*")
       .single();
-    if (error) return { ok: false, error: error.message };
-    return { ok: true, row: data as Record<string, unknown>, created: false };
-  }
-  const { data, error } = await supabase
-    .from("doctors")
-    .insert({ ...row, ...(input.id && UUID_RE.test(input.id) ? { id: input.id } : {}) })
-    .select("*")
-    .single();
-  if (error) return { ok: false, error: error.message };
-  return { ok: true, row: data as Record<string, unknown>, created: true };
+    if (error) {
+      return {
+        result: { ok: false, error: error.message },
+        missingDeposit: isMissingColumnError(error, "requires_deposit"),
+      };
+    }
+    return { result: { ok: true, row: data as Record<string, unknown>, created: true }, missingDeposit: false };
+  };
+  const first = await attempt(row);
+  if (first.result.ok || !first.missingDeposit) return first.result;
+  const { requires_deposit: _omit, ...rowLegacy } = row;
+  return (await attempt(rowLegacy)).result;
 }
 
 /** Actualiza los datos del negocio (Ajustes). Devuelve

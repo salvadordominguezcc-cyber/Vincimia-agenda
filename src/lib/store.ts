@@ -12,6 +12,11 @@ import {
   DEMO_DOCTORS,
   DEMO_ORG,
   DEMO_PROMOTERS,
+  DEMO_SEED_APPOINTMENT_IDS,
+  DEMO_SEED_CONTACT_IDS,
+  DEMO_SEED_DOCTOR_IDS,
+  DEMO_SEED_PROMOTER_IDS,
+  DEMO_SEED_SERVICE_IDS,
   DEMO_SERVICES,
   todayISO,
 } from "./demo-data";
@@ -77,6 +82,73 @@ function seed(): StoreData {
   };
 }
 
+/**
+ * Limpieza de los datos de ejemplo sembrados (por id, no por
+ * nombre): quita del almacén los doctores, servicios, citas,
+ * clientes y promotores de ejemplo, SOLO si no tienen citas reales
+ * asociadas. Una cita real es la que no es de ejemplo (su id no
+ * está en la lista) y no apunta a un cliente de ejemplo; las que
+ * ya viven en la nube (id UUID) siempre son reales. Lo demás no
+ * se toca: ni "Dr. denti", ni los servicios reales (Valoracion y
+ * las promos), ni las citas reales. Si un dato de ejemplo sí tiene
+ * una cita real asociada, se conserva para no dejar esa cita sin
+ * doctor, servicio o cliente. Aprobado por Salvador 2026-11-28.
+ * Devuelve el mismo almacén si no hay nada que quitar.
+ */
+export function cleanDemoSeedData(data: StoreData): StoreData {
+  const appointments = data.appointments ?? [];
+  const isDemoAppt = (a: Appointment) => DEMO_SEED_APPOINTMENT_IDS.includes(a.id);
+  const isDemoContact = (id: string | null) =>
+    !!id && DEMO_SEED_CONTACT_IDS.includes(id);
+  // Una cita local real también empieza con "apt-": lo que la
+  // distingue de una de ejemplo es su id exacto y su cliente.
+  const isRealAppt = (a: Appointment) =>
+    !isDemoAppt(a) && (!a.id.startsWith("apt-") || !isDemoContact(a.contact_id));
+  const realAppts = appointments.filter(isRealAppt);
+  const realDoctorIds = new Set(
+    realAppts.map((a) => a.doctor_id).filter((x): x is string => !!x)
+  );
+  const realServiceIds = new Set(
+    realAppts.map((a) => a.service_id).filter((x): x is string => !!x)
+  );
+  const realContactIds = new Set(
+    realAppts.map((a) => a.contact_id).filter((x): x is string => !!x)
+  );
+  const realPromoterIds = new Set(
+    realAppts.map((a) => a.promoter_id).filter((x): x is string => !!x)
+  );
+  const doctors = (data.doctors ?? []).filter(
+    (d) => !DEMO_SEED_DOCTOR_IDS.includes(d.id) || realDoctorIds.has(d.id)
+  );
+  const services = (data.services ?? []).filter(
+    (s) => !DEMO_SEED_SERVICE_IDS.includes(s.id) || realServiceIds.has(s.id)
+  );
+  const contacts = (data.contacts ?? []).filter(
+    (c) => !DEMO_SEED_CONTACT_IDS.includes(c.id) || realContactIds.has(c.id)
+  );
+  const promoters = (data.promoters ?? []).filter(
+    (p) => !DEMO_SEED_PROMOTER_IDS.includes(p.id) || realPromoterIds.has(p.id)
+  );
+  const keptAppts = appointments.filter((a) => !isDemoAppt(a));
+  if (
+    doctors.length === (data.doctors ?? []).length &&
+    services.length === (data.services ?? []).length &&
+    contacts.length === (data.contacts ?? []).length &&
+    promoters.length === (data.promoters ?? []).length &&
+    keptAppts.length === appointments.length
+  ) {
+    return data;
+  }
+  return {
+    ...data,
+    doctors,
+    services,
+    appointments: keptAppts,
+    contacts,
+    promoters,
+  };
+}
+
 export function loadStore(): StoreData {
   if (typeof window === "undefined") return seed();
   try {
@@ -111,8 +183,9 @@ export function loadStore(): StoreData {
     if (parsed.seededFor !== todayISO()) {
       if (parsed.demoCleared) {
         const kept: StoreData = { ...parsed, seededFor: todayISO() };
-        localStorage.setItem(KEY, JSON.stringify(kept));
-        return kept;
+        const cleaned = cleanDemoSeedData(kept);
+        localStorage.setItem(KEY, JSON.stringify(cleaned));
+        return cleaned;
       }
       const s = seed();
       s.services = parsed.services;
@@ -120,10 +193,13 @@ export function loadStore(): StoreData {
       s.contacts = parsed.contacts;
       s.doctors = parsed.doctors;
       s.org = parsed.org;
-      localStorage.setItem(KEY, JSON.stringify(s));
-      return s;
+      const cleaned = cleanDemoSeedData(s);
+      localStorage.setItem(KEY, JSON.stringify(cleaned));
+      return cleaned;
     }
-    return parsed;
+    const cleaned = cleanDemoSeedData(parsed);
+    if (cleaned !== parsed) localStorage.setItem(KEY, JSON.stringify(cleaned));
+    return cleaned;
   } catch {
     return seed();
   }

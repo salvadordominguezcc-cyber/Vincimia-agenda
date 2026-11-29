@@ -13,7 +13,7 @@ import { DoctorChip } from "@/components/DoctorChip";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { loadStore, saveStore, type StoreData } from "@/lib/store";
-import { fetchCatalog, mergeCatalogIntoStore, saveDoctorToCloud } from "@/lib/cloud-sync";
+import { fetchCatalog, mergeCatalogIntoStore, deleteDoctorFromCloud, saveDoctorToCloud } from "@/lib/cloud-sync";
 import { supabaseConfigured } from "@/lib/supabase";
 import {
   DOCTOR_COLORS,
@@ -242,13 +242,12 @@ export default function DoctoresPage() {
   };
 
   /**
-   * Quitar un doctor: NO se borra de verdad. Solo queda pausado: sus
-   * citas pasadas se conservan (siguen viéndose con su color en el
-   * calendario) y ya no se le pueden agendar citas nuevas, porque en
-   * Nueva cita y en la reserva solo salen los doctores activos.
-   * Se puede volver a activar cuando se quiera.
+   * Quitar a un doctor, en dos pasos: primero se elige qué hacer
+   * (pausar o eliminar) y solo entonces se hace. Pausar conserva al
+   * doctor con sus citas y ya no se le agendan citas nuevas; se
+   * puede volver a activar cuando se quiera.
    */
-  const removeDoctor = async (doc: Doctor) => {
+  const pauseDoctor = async (doc: Doctor) => {
     setConfirmRemoveId(null);
     await setActive(doc, false);
     if (editingId === doc.id) {
@@ -260,7 +259,52 @@ export default function DoctoresPage() {
       setSchedule(defaultSchedule());
     }
     setMessage(
-      `${doc.name} quedó quitado. Sus citas pasadas se conservan y ya no se le agendan citas nuevas. Se puede volver a activar cuando quieras.`
+      `${doc.name} quedó pausado. Sus citas se conservan y ya no se le agendan citas nuevas. Se puede volver a activar cuando quieras.`
+    );
+  };
+
+  /** Citas que tiene el doctor (las canceladas no cuentan). */
+  const doctorApptCount = (doc: Doctor) =>
+    data.appointments.filter((a) => a.doctor_id === doc.id && a.status !== "cancelled").length;
+
+  /**
+   * Eliminar a un doctor de verdad: se borra del aparato y de la
+   * nube. Solo se puede si no tiene citas: con citas, el botón ni
+   * siquiera sale y se ofrece pausarlo. Las citas canceladas no
+   * cuentan.
+   */
+  const deleteDoctorForever = async (doc: Doctor) => {
+    setConfirmRemoveId(null);
+    const count = doctorApptCount(doc);
+    if (count > 0) {
+      setError(
+        `${doc.name} tiene ${count} ${count === 1 ? "cita" : "citas"} y no se puede eliminar. Pausarlo deja de agendarle citas nuevas y conserva las que tiene.`
+      );
+      return;
+    }
+    if (editingId === doc.id) {
+      setEditingId(null);
+      setName("");
+      setSpecialty("general");
+      setColor(DOCTOR_COLORS[0]);
+      setRequiresDeposit(false);
+      setSchedule(defaultSchedule());
+    }
+    const next: StoreData = {
+      ...data,
+      doctors: data.doctors.filter((d) => d.id !== doc.id),
+    };
+    saveStore(next);
+    setData(next);
+    if (!supabaseConfigured()) {
+      setMessage(`${doc.name} se eliminó de este aparato.`);
+      return;
+    }
+    const result = await deleteDoctorFromCloud(next, doc.id);
+    setMessage(
+      result.ok
+        ? `${doc.name} se eliminó del aparato y de la nube.`
+        : `${doc.name} se quitó de este aparato, pero no se pudo quitar de la nube. Puede volver a aparecer al sincronizar: revisa tu conexión e inténtalo de nuevo.`
     );
   };
 
@@ -276,8 +320,10 @@ export default function DoctoresPage() {
           horarios. El color se puede cambiar cuando quieras, editando al
           doctor. Las citas solo se agendan dentro de su horario, y dos
           doctores pueden atender a la misma hora porque son agendas
-          paralelas. Si quitas a un doctor, sus citas pasadas se conservan
-          y solo ya no se le agendan citas nuevas.
+          paralelas. Al quitar a un doctor eliges: pausarlo (se conserva,
+          ya no se le agendan citas nuevas y se puede reactivar) o
+          eliminarlo definitivamente (se borra del aparato y de la nube).
+          Un doctor con citas no se puede eliminar, solo pausar.
         </p>
       </div>
 
@@ -322,30 +368,46 @@ export default function DoctoresPage() {
                   Editar
                 </Button>
                 {doc.active ? (
-                  <>
-                    <Button size="sm" variant="outline" onClick={() => setActive(doc, false)}>
-                      Pausar
-                    </Button>
-                    {confirmRemoveId === doc.id ? (
-                      <span className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-800">
-                        ¿Seguro? Sus citas pasadas se conservan, solo ya no
-                        se le agendan nuevas.
-                        <Button size="sm" variant="danger" onClick={() => removeDoctor(doc)}>
-                          Sí, quitarlo
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => setConfirmRemoveId(null)}>
-                          Cancelar
-                        </Button>
-                      </span>
-                    ) : (
-                      <Button size="sm" variant="danger" onClick={() => setConfirmRemoveId(doc.id)}>
-                        Quitar
-                      </Button>
-                    )}
-                  </>
+                  <Button size="sm" variant="outline" onClick={() => setActive(doc, false)}>
+                    Pausar
+                  </Button>
                 ) : (
                   <Button size="sm" variant="outline" onClick={() => setActive(doc, true)}>
                     Volver a activar
+                  </Button>
+                )}
+                {confirmRemoveId === doc.id ? (
+                  <span className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                    ¿Qué quieres hacer con {doc.name}?
+                    <span className="w-full text-amber-800">
+                      Pausar: se conserva y ya no se le agendan citas
+                      nuevas; se puede reactivar. Eliminar: se borra del
+                      aparato y de la nube, y ya no vuelve.
+                    </span>
+                    {doc.active && (
+                      <Button size="sm" variant="outline" onClick={() => pauseDoctor(doc)}>
+                        Pausar
+                      </Button>
+                    )}
+                    {doctorApptCount(doc) > 0 ? (
+                      <span className="text-amber-800">
+                        Tiene {doctorApptCount(doc)}{" "}
+                        {doctorApptCount(doc) === 1 ? "cita" : "citas"}: no se
+                        puede eliminar mientras tenga citas. Pausarlo deja
+                        de agendarle citas nuevas y conserva las que tiene.
+                      </span>
+                    ) : (
+                      <Button size="sm" variant="danger" onClick={() => deleteDoctorForever(doc)}>
+                        Eliminar definitivamente
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" onClick={() => setConfirmRemoveId(null)}>
+                      Cancelar
+                    </Button>
+                  </span>
+                ) : (
+                  <Button size="sm" variant="danger" onClick={() => setConfirmRemoveId(doc.id)}>
+                    Quitar
                   </Button>
                 )}
               </div>

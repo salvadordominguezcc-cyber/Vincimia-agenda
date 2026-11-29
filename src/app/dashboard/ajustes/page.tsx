@@ -75,6 +75,13 @@ export default function AjustesPage() {
   const [catalogSyncing, setCatalogSyncing] = useState(false);
   const [catalogSyncMessage, setCatalogSyncMessage] = useState("");
   const [catalogSyncError, setCatalogSyncError] = useState("");
+  // Borrar citas de prueba de este aparato: solo las que viven aquí
+  // (no están en la nube). Nada se marca solo: el usuario elige una
+  // por una cuáles borrar. Los doctores se quitan en Doctores y los
+  // servicios en Servicios; aquí solo van las citas.
+  const [deleteSelectedIds, setDeleteSelectedIds] = useState<string[]>([]);
+  const [confirmDeleteLocal, setConfirmDeleteLocal] = useState(false);
+  const [deleteLocalMessage, setDeleteLocalMessage] = useState("");
 
   useEffect(() => {
     const d = loadStore();
@@ -329,6 +336,26 @@ export default function AjustesPage() {
     } finally {
       setCatalogSyncing(false);
     }
+  };
+
+  /** Borra de este aparato las citas locales marcadas. Solo quita
+   *  las que viven aquí (no están en la nube); las de la nube no
+   *  salen en la lista y se borran en Agenda. */
+  const deleteLocalAppointments = () => {
+    if (deleteSelectedIds.length === 0) return;
+    const ids = new Set(deleteSelectedIds);
+    const next: StoreData = {
+      ...data,
+      appointments: data.appointments.filter((a) => !ids.has(a.id)),
+    };
+    saveStore(next);
+    setData(next);
+    setSelectedIds((prev) => prev.filter((id) => !ids.has(id)));
+    setDeleteSelectedIds([]);
+    setConfirmDeleteLocal(false);
+    setDeleteLocalMessage(
+      `Se borraron ${ids.size} ${ids.size === 1 ? "cita" : "citas"} de este aparato.`
+    );
   };
 
   const clearDemo = async () => {
@@ -805,6 +832,104 @@ export default function AjustesPage() {
               </Link>
               .
             </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Borrar citas de este aparato</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-slate-600">
+            Estas citas solo viven en este aparato, no están en la nube:
+            por ejemplo tarjetas de prueba como “Salvador prueba”.
+            Marca las que quieras borrar; nada se borra solo. Las
+            citas que ya están en la nube no salen aquí: esas se
+            borran en Agenda.
+          </p>
+          {deleteLocalMessage && (
+            <p className="rounded-lg bg-green-50 p-3 text-sm text-green-800">
+              {deleteLocalMessage}
+            </p>
+          )}
+          {localAppts.length === 0 ? (
+            <p className="text-sm text-slate-600">
+              No hay citas que solo vivan en este aparato.
+            </p>
+          ) : (
+            <>
+              <div className="space-y-2">
+                {localAppts.map((a) => {
+                  const checked = deleteSelectedIds.includes(a.id);
+                  return (
+                    <label
+                      key={a.id}
+                      className="flex items-start gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setDeleteLocalMessage("");
+                          setDeleteSelectedIds((prev) =>
+                            e.target.checked
+                              ? [...prev, a.id]
+                              : prev.filter((id) => id !== a.id)
+                          );
+                        }}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <span className="font-medium">
+                          {contactName(data, a.contact_id)}
+                        </span>{" "}
+                        · {serviceName(data, a.service_id)} ·{" "}
+                        {fmtDate(a.start_time)} {fmtTime(a.start_time)}
+                        {a.doctor_id ? ` · ${doctorName(data, a.doctor_id)}` : ""} ·{" "}
+                        {STATUS_LABEL[a.status] ?? a.status}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              {!confirmDeleteLocal ? (
+                <Button
+                  variant="danger"
+                  onClick={() => setConfirmDeleteLocal(true)}
+                  disabled={deleteSelectedIds.length === 0}
+                >
+                  {deleteSelectedIds.length > 0
+                    ? `Borrar ${deleteSelectedIds.length} ${
+                        deleteSelectedIds.length === 1
+                          ? "cita marcada"
+                          : "citas marcadas"
+                      }`
+                    : "Borrar las marcadas"}
+                </Button>
+              ) : (
+                <div className="rounded-lg border-2 border-red-200 bg-red-50 p-3">
+                  <p className="text-sm font-medium text-red-800">
+                    ¿Seguro que quieres borrar {deleteSelectedIds.length}{" "}
+                    {deleteSelectedIds.length === 1 ? "esta cita" : "estas citas"}?
+                  </p>
+                  <p className="mt-1 text-sm text-red-700">
+                    Se borran de este aparato y no se pueden recuperar.
+                  </p>
+                  <div className="mt-3 flex gap-2">
+                    <Button variant="danger" onClick={deleteLocalAppointments}>
+                      Sí, borrarlas
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => setConfirmDeleteLocal(false)}
+                    >
+                      Cancelar
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </CardContent>
       </Card>

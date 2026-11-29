@@ -9,6 +9,7 @@ export const runtime = "edge";
 
 import { supabaseServer } from "@/lib/supabase";
 import { fetchOrgForCatalog } from "@/lib/server-catalog";
+import type { Doctor } from "@/lib/types";
 
 export async function GET(req: Request) {
   const supabase = supabaseServer();
@@ -30,9 +31,13 @@ export async function GET(req: Request) {
       .select("id, organization_id, name, duration_minutes, price, follow_up_days, active, created_at")
       .eq("organization_id", org.id)
       .eq("active", true),
+    // select("*") a propósito: si la nube aún no tiene la columna
+    // requires_deposit (migración 002 sin aplicar), pedirla por
+    // nombre tumba toda la lista y el link se queda sin doctores.
+    // Con * la fila llega sin ese dato y se toma como "sin anticipo".
     supabase
       .from("doctors")
-      .select("id, organization_id, name, specialty, color, requires_deposit, schedule, active, created_at")
+      .select("*")
       .eq("organization_id", org.id)
       .eq("active", true),
   ]);
@@ -40,6 +45,13 @@ export async function GET(req: Request) {
     ok: true,
     org,
     services: services.data ?? [],
-    doctors: doctors.data ?? [],
+    doctors: (doctors.data ?? []).map((d) => {
+      const doctor = d as unknown as Doctor;
+      return {
+        ...doctor,
+        requires_deposit: Boolean(doctor.requires_deposit),
+        schedule: Array.isArray(doctor.schedule) ? doctor.schedule : [],
+      };
+    }),
   });
 }

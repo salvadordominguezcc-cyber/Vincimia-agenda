@@ -263,6 +263,26 @@ export async function saveDoctorToCloud(data: StoreData, doctor: Doctor): Promis
   return saveCatalogRow(data, "/api/catalog/doctors", { doctor });
 }
 
+/** Borra un doctor de la nube. */
+export async function deleteDoctorFromCloud(data: StoreData, doctorId: string): Promise<CloudSaveResult> {
+  if (!supabaseConfigured()) return cloudDisabled();
+  try {
+    const res = await fetch("/api/catalog/doctors", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${data.org.excel_webhook_secret}`,
+      },
+      body: JSON.stringify({ organization_id: data.org.id, doctor_id: doctorId }),
+    });
+    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) throw new Error(String(json.message ?? `Error ${res.status}`));
+    return { ok: true, message: "Borrado de la nube." };
+  } catch (e) {
+    return { ok: false, message: String(e) };
+  }
+}
+
 /** Guarda los datos del negocio (Ajustes) en la nube. Si la nube
  *  devuelve pending_columns (migración 011 aún no aplicada), la
  *  dirección y el horario quedaron guardados en este aparato y el
