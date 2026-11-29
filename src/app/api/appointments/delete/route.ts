@@ -10,6 +10,9 @@
 // - La copia local del aparato la quita el panel después de que el
 //   servidor responde que sí; si el servidor falla, el panel conserva
 //   la copia local y muestra el error en palabras normales.
+// - Si la cita ya no existe en Supabase, el borrado ya está hecho:
+//   se responde ok (idempotente) para que el panel quite también su
+//   copia local. Sin fila no hay evento de Google que borrar.
 
 export const runtime = "edge";
 
@@ -52,11 +55,15 @@ export async function DELETE(req: Request) {
     .eq("id", appointmentId)
     .eq("organization_id", organizationId)
     .single();
+  // Idempotente: si la fila ya no existe en la nube (por ejemplo, se
+  // borró antes o solo vivía en el aparato), el borrado ya está hecho:
+  // se responde ok para que el panel quite también su copia local.
+  // Sin fila no hay evento de Google que borrar.
   if (!appt) {
-    return Response.json(
-      { ok: false, message: "Esa cita no está en la nube (solo existe en el aparato)." },
-      { status: 404 }
-    );
+    return Response.json({
+      ok: true,
+      message: "La cita ya no estaba en la nube.",
+    });
   }
   // Si tenía evento en Google, se borra primero para que no quede
   // colgado en el calendario de la clínica.
