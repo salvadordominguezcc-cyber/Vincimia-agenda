@@ -9,14 +9,16 @@
 //
 // Reglas de contenido (no se inventa nada):
 // - Todo en español. Nada de texto ni voz en inglés.
-// - Precios de bienvenida SOLO para clientes de primera vez (Foto 1):
-//   Limpieza Profilaxis $250, Limpieza Profunda $350, Resina (caries
-//   chica) $250, Reconstrucción con resina $400, Brackets metálicos
-//   $400 al mes (revisión mensual con ajuste; toda la semana, NO solo
-//   lunes — corrección 2026-11-28). Instalación completa $2,200.
+// - Precios de bienvenida SOLO para clientes de primera vez (Foto 1,
+//   flyer de Promociones de Bienvenida): Valoración $0, Limpieza
+//   Profilaxis $250, Limpieza Profunda $350, Resina chica $250,
+//   Reconstrucción de muela $400, Brackets metálicos $400 al mes.
 //   Blanqueamiento, implantes, extracción,
 //   coronas, prótesis y endodoncia NO tienen precio: se dice
 //   "pregunta por tu precio", nunca se inventa uno.
+// - Instalación de brackets completa $2,200 (superior $1,100 +
+//   inferior $1,100): precio real, NO es promoción de bienvenida;
+//   el bot lo sabe cuando preguntan por la instalación.
 // - Póliza Particular: sin costo de activación ($0); beneficios:
 //   descuentos en tratamientos hasta 50 %, garantías, pagos en
 //   abonos en tratamientos mayores y consultas sin costo durante
@@ -34,13 +36,17 @@ export const WHATSAPP_CLINICA = {
 } as const;
 
 /** Precios de bienvenida, solo para clientes de primera vez.
- *  Limpieza Profilaxis y Resina chica son DOS servicios distintos
- *  (corrección de Salvador 2026-12-07): nunca se juntan en una sola
- *  opción. Cada uno va en su propio renglón, y al agendar son
- *  servicios separados del catálogo (limpieza_profilaxis y
- *  resina_chica). Etiquetas decididas 2026-12-06: "Resina chica" y
- *  "Reconstrucción de muela". */
+ *  Los 6 servicios del flyer, SEPARADOS (fuente de verdad: flyer
+ *  de Promociones de Bienvenida). Limpieza Profilaxis y Resina
+ *  chica son DOS servicios distintos (corrección de Salvador
+ *  2026-12-07): nunca se juntan en una sola opción. Cada uno va en
+ *  su propio renglón, y al agendar son servicios separados del
+ *  catálogo (limpieza_profilaxis y resina_chica). Etiquetas
+ *  decididas 2026-12-06: "Resina chica" y "Reconstrucción de
+ *  muela". La Valoración va primera, $0: evaluación inicial
+ *  completa, sin costo. */
 export const WELCOME_PRICES: { name: string; price: number }[] = [
+  { name: "Valoración", price: 0 },
   { name: "Limpieza Profilaxis", price: 250 },
   { name: "Limpieza Profunda", price: 350 },
   { name: "Resina chica", price: 250 },
@@ -195,8 +201,7 @@ function preciosReply(): string {
     WELCOME_PRICES.map(
       (p) => `• ${p.name} $${p.price.toLocaleString("es-MX")}`
     ).join("\n") +
-    `\n\nPara blanqueamiento, implantes, extracción, coronas, prótesis y endodoncia, pregunta por tu precio.\n\n` +
-    `Con la póliza particular no pagas costo de activación y tienes descuentos hasta 50%.\n\n` +
+    `\n\nTambién: endodoncia, blanqueamiento, implantes, extracciones, coronas y prótesis. Pregunta por tu precio.\n\n` +
     `¿Quieres que te ayude a agendar?`
   );
 }
@@ -231,7 +236,8 @@ export interface MenuReply {
   wantsBooking: boolean;
 }
 
-/** Respuestas fijas del menú (1-4), de ubicación y de horario.
+/** Respuestas fijas del menú (1-4), de ubicación, de horario y de
+ *  intención de agendar ("agendar", "quiero cita", "sí" solo...).
  *  Se contestan ANTES de llamar a la IA: son inmediatas, no
  *  dependen de Gemini/Groq y no se inventan. Devuelve null si el
  *  mensaje no es del menú: el llamador sigue con el cerebro.
@@ -272,7 +278,28 @@ export function menuReply(message: string, orgName: string): MenuReply | null {
       wantsBooking: false,
     };
   }
-  if (/mi cita|mi horario/.test(m)) return null;
+  // Preguntas sobre SU propia cita (fecha/hora): no son ubicación,
+  // horario ni intención de agendar. Se devuelve null para que las
+  // atienda quien conoce la cita del paciente (el webhook). Cubre
+  // "mi cita", "mi horario", "tengo cita" y las preguntas "donde
+  // es / cuando es / que día es mi cita": todas llevan "mi cita"
+  // o "tengo cita", y la exclusión va ANTES de la rama de agendar
+  // para que "tengo cita" no se confunda con querer agendar.
+  if (/mi cita|mi horario|tengo cita|donde es mi cita|cuando es mi cita|que dia es mi cita/.test(m)) return null;
+  // Intención de agendar: se contesta al instante con texto fijo y
+  // wantsBooking: true, sin depender de Gemini/Groq (igual que hoy
+  // hace el "1"). Va después de los saludos, de los dígitos 1-4,
+  // del 0/menú y de la exclusión de "mi cita". Un "sí / claro / va"
+  // solo es la respuesta al "¿Quieres que te ayude a agendar?".
+  if (
+    /^(si|claro( que si)?|va)(,? por favor)?[.!?]*$/.test(m) ||
+    /agendar|reservar|quiero (una )?cita/.test(m)
+  ) {
+    return {
+      reply: `¡Perfecto! Te ayudo a agendar tu cita.`,
+      wantsBooking: true,
+    };
+  }
   if (
     /ubicaci|direccion|donde queda|donde estan|donde es|como llego|mapa|como llegar/.test(
       m

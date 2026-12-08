@@ -168,7 +168,9 @@ async function replyWithBrain(
     }
     return sent ? menu.reply : null;
   }
-  const ai = await replyWithAIBounded(org.name, originalText);
+  // Un rechazo de la IA nunca tumba la respuesta: siempre se cae
+  // a la respuesta local (demoReply).
+  const ai = await replyWithAIBounded(org.name, originalText).catch(() => null);
   const demo = demoReply(originalText, org.name);
   const reply = ai?.reply ?? demo.reply;
   const sent = await sendWhatsAppText(to, reply)
