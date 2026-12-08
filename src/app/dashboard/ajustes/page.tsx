@@ -18,16 +18,27 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
-  clearDemoData,
+  cleanDemoSeedData,
   contactName,
+  deleteTestItems,
   doctorName,
   fmtDate,
   fmtTime,
+  isUuidId,
+  listTestItems,
   loadStore,
   saveStore,
   serviceName,
   type StoreData,
+  type TestItemKind,
 } from "@/lib/store";
+import {
+  DEMO_SEED_APPOINTMENT_IDS,
+  DEMO_SEED_CONTACT_IDS,
+  DEMO_SEED_DOCTOR_IDS,
+  DEMO_SEED_PROMOTER_IDS,
+  DEMO_SEED_SERVICE_IDS,
+} from "@/lib/demo-data";
 import {
   applyCatalogIds,
   applyCloudIds,
@@ -45,6 +56,31 @@ import { supabaseBrowser, supabaseConfigured } from "@/lib/supabase";
 import { slugify, STATUS_LABEL } from "@/lib/types";
 
 const LINK_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** Grupos del selector "Borrar datos de prueba", en el orden en
+ *  que se muestran. */
+const TEST_GROUP_TITLES: {
+  kind: TestItemKind;
+  title: string;
+  singular: string;
+  plural: string;
+}[] = [
+  { kind: "appointments", title: "Citas", singular: "cita", plural: "citas" },
+  { kind: "contacts", title: "Clientes", singular: "cliente", plural: "clientes" },
+  { kind: "services", title: "Servicios", singular: "servicio", plural: "servicios" },
+  { kind: "doctors", title: "Doctores", singular: "doctor", plural: "doctores" },
+  { kind: "promoters", title: "Promotores", singular: "promotor", plural: "promotores" },
+];
+
+/** "2 citas, 1 servicio" para la doble confirmación. */
+function summarizeTestItems(items: { kind: TestItemKind }[]): string {
+  const parts: string[] = [];
+  for (const g of TEST_GROUP_TITLES) {
+    const n = items.filter((t) => t.kind === g.kind).length;
+    if (n > 0) parts.push(`${n} ${n === 1 ? g.singular : g.plural}`);
+  }
+  return parts.join(", ");
+}
 
 export default function AjustesPage() {
   const [data, setData] = useState<StoreData | null>(null);
@@ -75,13 +111,14 @@ export default function AjustesPage() {
   const [catalogSyncing, setCatalogSyncing] = useState(false);
   const [catalogSyncMessage, setCatalogSyncMessage] = useState("");
   const [catalogSyncError, setCatalogSyncError] = useState("");
-  // Borrar citas de prueba de este aparato: solo las que viven aquí
-  // (no están en la nube). Nada se marca solo: el usuario elige una
-  // por una cuáles borrar. Los doctores se quitan en Doctores y los
-  // servicios en Servicios; aquí solo van las citas.
-  const [deleteSelectedIds, setDeleteSelectedIds] = useState<string[]>([]);
-  const [confirmDeleteLocal, setConfirmDeleteLocal] = useState(false);
-  const [deleteLocalMessage, setDeleteLocalMessage] = useState("");
+  // Borrar datos de prueba: solo aparecen los de ejemplo (id de
+  // seed) y las citas locales de prueba. Nada se marca solo: el
+  // usuario elige uno por uno cuáles borrar. Los datos reales no
+  // aparecen aquí: cada dato real se borra desde su propio módulo.
+  const [testSelected, setTestSelected] = useState<string[]>([]);
+  const [confirmDeleteTest, setConfirmDeleteTest] = useState(false);
+  const [deletingTest, setDeletingTest] = useState(false);
+  const [deleteTestMessage, setDeleteTestMessage] = useState("");
 
   useEffect(() => {
     const d = loadStore();
@@ -140,14 +177,39 @@ export default function AjustesPage() {
   if (!data) return <p className="text-slate-500">Cargando…</p>;
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const counts = {
-    citas: data.appointments.length,
-    clientes: data.contacts.length,
-    servicios: data.services.length,
-    doctores: (data.doctors ?? []).length,
+  // La tarjeta de ejemplo solo cuenta datos de ejemplo (id de
+  // seed): los reales nunca se cuentan aquí ni se borran con ese
+  // botón.
+  const demoCounts = {
+    citas: data.appointments.filter((a) =>
+      DEMO_SEED_APPOINTMENT_IDS.includes(a.id)
+    ).length,
+    clientes: data.contacts.filter((c) =>
+      DEMO_SEED_CONTACT_IDS.includes(c.id)
+    ).length,
+    servicios: data.services.filter((s) =>
+      DEMO_SEED_SERVICE_IDS.includes(s.id)
+    ).length,
+    doctores: (data.doctors ?? []).filter((d) =>
+      DEMO_SEED_DOCTOR_IDS.includes(d.id)
+    ).length,
+    promotores: (data.promoters ?? []).filter((p) =>
+      DEMO_SEED_PROMOTER_IDS.includes(p.id)
+    ).length,
   };
   const hasDemoData =
-    counts.citas + counts.clientes + counts.servicios + counts.doctores > 0;
+    demoCounts.citas +
+      demoCounts.clientes +
+      demoCounts.servicios +
+      demoCounts.doctores +
+      demoCounts.promotores >
+    0;
+  // Selector de datos de prueba, agrupado por tipo.
+  const testItems = listTestItems(data);
+  const testKey = (kind: TestItemKind, id: string) => `${kind}:${id}`;
+  const selectedTestItems = testItems.filter((t) =>
+    testSelected.includes(testKey(t.kind, t.id))
+  );
   const localAppts = localOnlyAppointments(data);
   // Servicios y doctores que solo viven en este aparato (sin id de
   // la nube): son los que faltan por subir para que el link los vea.
@@ -338,37 +400,90 @@ export default function AjustesPage() {
     }
   };
 
-  /** Borra de este aparato las citas locales marcadas. Solo quita
-   *  las que viven aquí (no están en la nube); las de la nube no
-   *  salen en la lista y se borran en Agenda. */
-  const deleteLocalAppointments = () => {
-    if (deleteSelectedIds.length === 0) return;
-    const ids = new Set(deleteSelectedIds);
-    const next: StoreData = {
-      ...data,
-      appointments: data.appointments.filter((a) => !ids.has(a.id)),
-    };
-    saveStore(next);
-    setData(next);
-    setSelectedIds((prev) => prev.filter((id) => !ids.has(id)));
-    setDeleteSelectedIds([]);
-    setConfirmDeleteLocal(false);
-    setDeleteLocalMessage(
-      `Se borraron ${ids.size} ${ids.size === 1 ? "cita" : "citas"} de este aparato.`
+  /** Borra solo los datos de prueba marcados en el selector: los
+   *  de ejemplo (id de seed) y las citas locales de prueba. Los
+   *  datos reales nunca llegan aquí: no aparecen en la lista. En
+   *  la nube solo se borran filas de ejemplo con id UUID (las de
+   *  ejemplo con id de texto nunca viven ahí: esas tablas usan
+   *  UUID); las citas locales de prueba no existen en la nube. */
+  const deleteTestSelected = async () => {
+    if (selectedTestItems.length === 0) return;
+    setDeletingTest(true);
+    setDeleteTestMessage("");
+    const summary = summarizeTestItems(selectedTestItems);
+    // 1) Se borra aquí mismo, solo lo marcado.
+    const next = deleteTestItems(
+      data,
+      selectedTestItems.map((t) => ({ kind: t.kind, id: t.id }))
     );
+    setData(next);
+    setTestSelected([]);
+    setConfirmDeleteTest(false);
+    // 2) Se borra también en la nube, cuando hay sesión.
+    if (!supabaseConfigured()) {
+      setDeleteTestMessage(`Listo: se borraron ${summary}.`);
+      setDeletingTest(false);
+      return;
+    }
+    try {
+      const client = supabaseBrowser();
+      if (!client) {
+        setDeleteTestMessage(`Listo: se borraron ${summary}.`);
+        setDeletingTest(false);
+        return;
+      }
+      const orgId = data.org.id;
+      const byTable: [string, string[]][] = [
+        ["appointments", selectedTestItems.filter((t) => t.kind === "appointments").map((t) => t.id)],
+        ["contacts", selectedTestItems.filter((t) => t.kind === "contacts").map((t) => t.id)],
+        ["services", selectedTestItems.filter((t) => t.kind === "services").map((t) => t.id)],
+        ["doctors", selectedTestItems.filter((t) => t.kind === "doctors").map((t) => t.id)],
+        ["promoters", selectedTestItems.filter((t) => t.kind === "promoters").map((t) => t.id)],
+      ];
+      for (const [table, ids] of byTable) {
+        const uuids = ids.filter((id) => isUuidId(id));
+        if (uuids.length === 0) continue;
+        const { error: deleteError } = await client
+          .from(table)
+          .delete()
+          .eq("organization_id", orgId)
+          .in("id", uuids);
+        if (deleteError) {
+          setDeleteTestMessage(
+            "Se borró aquí, pero algo no se pudo borrar en la nube. Inténtalo de nuevo en un momento."
+          );
+          setDeletingTest(false);
+          return;
+        }
+      }
+      setDeleteTestMessage(`Listo: se borraron ${summary}.`);
+    } catch {
+      setDeleteTestMessage(
+        "Se borró aquí, pero algo no se pudo borrar en la nube. Inténtalo de nuevo en un momento."
+      );
+    } finally {
+      setDeletingTest(false);
+    }
   };
 
+  /** Borra los datos de ejemplo, SOLO los de ejemplo, por id de
+   *  seed: aquí mismo con la limpieza que distingue ejemplo de
+   *  real, y en la nube solo las filas con id de ejemplo (los
+   *  doctores de ejemplo tienen id UUID; los demás ids de ejemplo
+   *  son texto y nunca viven en la nube). Los servicios, citas,
+   *  doctores y clientes reales —como las 5 promos y Dr. denti—
+   *  nunca se tocan. No se vuelve a sembrar nada después. */
   const clearDemo = async () => {
     setClearing(true);
     setClearMessage("");
     setError("");
-    // 1) Se borra aquí mismo.
-    const next = clearDemoData(data);
+    // 1) Se borra aquí mismo, solo lo de ejemplo.
+    const next = { ...cleanDemoSeedData(data), demoCleared: true };
+    saveStore(next);
     setData(next);
     setConfirmClear(false);
 
     // 2) Se borra también en la nube, cuando hay sesión.
-    // Primero las citas y luego clientes, servicios y doctores.
     if (!supabaseConfigured()) {
       setClearMessage(
         "Ya quedó limpio. Tu agenda está lista para tus datos reales."
@@ -385,17 +500,23 @@ export default function AjustesPage() {
         return;
       }
       const orgId = data.org.id;
-      for (const table of [
-        "appointments",
-        "contacts",
-        "services",
-        "promoters",
-        "doctors",
-      ]) {
+      const deletes: [string, string[]][] = [
+        ["appointments", DEMO_SEED_APPOINTMENT_IDS],
+        ["contacts", DEMO_SEED_CONTACT_IDS],
+        ["services", DEMO_SEED_SERVICE_IDS],
+        ["doctors", DEMO_SEED_DOCTOR_IDS],
+        ["promoters", DEMO_SEED_PROMOTER_IDS],
+      ];
+      for (const [table, ids] of deletes) {
+        // Solo los ids UUID pueden existir en la nube; un id de
+        // texto en el filtro rompería la consulta.
+        const uuids = ids.filter((id) => isUuidId(id));
+        if (uuids.length === 0) continue;
         const { error: deleteError } = await client
           .from(table)
           .delete()
-          .eq("organization_id", orgId);
+          .eq("organization_id", orgId)
+          .in("id", uuids);
         if (deleteError) {
           setClearMessage(
             "Se borró aquí, pero algo no se pudo borrar en la nube. Inténtalo de nuevo en un momento."
@@ -772,9 +893,10 @@ export default function AjustesPage() {
             <>
               <p className="text-sm text-slate-600">
                 Ahora mismo tu agenda tiene los datos de ejemplo con los que
-                se probó la app: {counts.citas} citas, {counts.clientes}{" "}
-                clientes, {counts.servicios} servicios y {counts.doctores}{" "}
-                doctores.
+                se probó la app: {demoCounts.citas} citas,{" "}
+                {demoCounts.clientes} clientes, {demoCounts.servicios}{" "}
+                servicios, {demoCounts.doctores} doctores y{" "}
+                {demoCounts.promotores} promotores.
               </p>
               {!confirmClear ? (
                 <Button
@@ -790,8 +912,9 @@ export default function AjustesPage() {
                     ¿Seguro que quieres borrarlos?
                   </p>
                   <p className="mt-1 text-sm text-red-700">
-                    Esto borra todas las citas, los clientes, los servicios
-                    y los doctores de ejemplo. Tu negocio y tu
+                    Esto borra solo las citas, los clientes, los servicios,
+                    los doctores y los promotores de ejemplo, aquí y en la
+                    nube. Tus datos reales no se tocan. Tu negocio y tu
                     cuenta no se borran. Esta acción no se puede deshacer.
                   </p>
                   <div className="mt-3 flex gap-2">
@@ -800,7 +923,7 @@ export default function AjustesPage() {
                       onClick={clearDemo}
                       disabled={clearing}
                     >
-                      {clearing ? "Borrando…" : "Sí, borrar todo"}
+                      {clearing ? "Borrando…" : "Sí, borrar solo los de ejemplo"}
                     </Button>
                     <Button
                       variant="outline"
@@ -838,91 +961,142 @@ export default function AjustesPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Borrar citas de este aparato</CardTitle>
+          <CardTitle>Borrar datos de prueba</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-sm text-slate-600">
-            Estas citas solo viven en este aparato, no están en la nube:
-            por ejemplo tarjetas de prueba como “Salvador prueba”.
-            Marca las que quieras borrar; nada se borra solo. Las
-            citas que ya están en la nube no salen aquí: esas se
-            borran en Agenda.
+            Elige qué datos de prueba borrar: solo aparecen los de
+            ejemplo, con el distintivo “Ejemplo”, y las citas de
+            prueba que solo viven en este aparato, con el distintivo
+            “Prueba” (por ejemplo tarjetas como “Salvador prueba”).
+            Tus datos reales no salen aquí: cada dato real se borra
+            desde su propio módulo (Agenda, Servicios, Doctores o
+            Clientes).
           </p>
-          {deleteLocalMessage && (
+          {deleteTestMessage && (
             <p className="rounded-lg bg-green-50 p-3 text-sm text-green-800">
-              {deleteLocalMessage}
+              {deleteTestMessage}
             </p>
           )}
-          {localAppts.length === 0 ? (
+          {testItems.length === 0 ? (
             <p className="text-sm text-slate-600">
-              No hay citas que solo vivan en este aparato.
+              No hay datos de prueba para borrar.
             </p>
           ) : (
             <>
-              <div className="space-y-2">
-                {localAppts.map((a) => {
-                  const checked = deleteSelectedIds.includes(a.id);
-                  return (
-                    <label
-                      key={a.id}
-                      className="flex items-start gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          setDeleteLocalMessage("");
-                          setDeleteSelectedIds((prev) =>
-                            e.target.checked
-                              ? [...prev, a.id]
-                              : prev.filter((id) => id !== a.id)
-                          );
-                        }}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <span className="font-medium">
-                          {contactName(data, a.contact_id)}
-                        </span>{" "}
-                        · {serviceName(data, a.service_id)} ·{" "}
-                        {fmtDate(a.start_time)} {fmtTime(a.start_time)}
-                        {a.doctor_id ? ` · ${doctorName(data, a.doctor_id)}` : ""} ·{" "}
-                        {STATUS_LABEL[a.status] ?? a.status}
-                      </span>
-                    </label>
-                  );
-                })}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={deletingTest}
+                  onClick={() =>
+                    setTestSelected(testItems.map((t) => testKey(t.kind, t.id)))
+                  }
+                >
+                  Seleccionar todas
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={deletingTest}
+                  onClick={() => setTestSelected([])}
+                >
+                  Quitar selección
+                </Button>
+                <span className="self-center text-xs text-slate-500">
+                  {testSelected.length} de {testItems.length} marcadas
+                </span>
               </div>
-              {!confirmDeleteLocal ? (
+              {TEST_GROUP_TITLES.map(({ kind, title }) => {
+                const group = testItems.filter((t) => t.kind === kind);
+                if (group.length === 0) return null;
+                return (
+                  <div key={kind} className="space-y-2">
+                    <p className="text-sm font-medium">{title}</p>
+                    <ul className="space-y-2">
+                      {group.map((t) => {
+                        const key = testKey(t.kind, t.id);
+                        const checked = testSelected.includes(key);
+                        return (
+                          <li key={key}>
+                            <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={deletingTest}
+                                onChange={(e) => {
+                                  setDeleteTestMessage("");
+                                  setTestSelected((prev) =>
+                                    e.target.checked
+                                      ? [...prev, key]
+                                      : prev.filter((id) => id !== key)
+                                  );
+                                }}
+                                className="mt-0.5 h-4 w-4 shrink-0"
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="font-medium">{t.label}</span>{" "}
+                                <span className="text-slate-500">
+                                  · {t.detail}
+                                </span>
+                              </span>
+                              <span
+                                className={
+                                  "shrink-0 rounded-full px-2 py-0.5 text-xs font-medium " +
+                                  (t.badge === "Ejemplo"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-sky-100 text-sky-800")
+                                }
+                              >
+                                {t.badge}
+                              </span>
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                );
+              })}
+              {!confirmDeleteTest ? (
                 <Button
                   variant="danger"
-                  onClick={() => setConfirmDeleteLocal(true)}
-                  disabled={deleteSelectedIds.length === 0}
+                  onClick={() => setConfirmDeleteTest(true)}
+                  disabled={testSelected.length === 0 || deletingTest}
                 >
-                  {deleteSelectedIds.length > 0
-                    ? `Borrar ${deleteSelectedIds.length} ${
-                        deleteSelectedIds.length === 1
-                          ? "cita marcada"
-                          : "citas marcadas"
+                  {testSelected.length > 0
+                    ? `Borrar ${testSelected.length} ${
+                        testSelected.length === 1
+                          ? "dato marcado"
+                          : "datos marcados"
                       }`
-                    : "Borrar las marcadas"}
+                    : "Borrar los marcados"}
                 </Button>
               ) : (
                 <div className="rounded-lg border-2 border-red-200 bg-red-50 p-3">
                   <p className="text-sm font-medium text-red-800">
-                    ¿Seguro que quieres borrar {deleteSelectedIds.length}{" "}
-                    {deleteSelectedIds.length === 1 ? "esta cita" : "estas citas"}?
+                    ¿Seguro que quieres borrar{" "}
+                    {summarizeTestItems(selectedTestItems)}?
                   </p>
                   <p className="mt-1 text-sm text-red-700">
-                    Se borran de este aparato y no se pueden recuperar.
+                    Se borran de este aparato y, si son de ejemplo,
+                    también de la nube. Tus datos reales no se tocan
+                    y esto no se puede deshacer.
                   </p>
                   <div className="mt-3 flex gap-2">
-                    <Button variant="danger" onClick={deleteLocalAppointments}>
-                      Sí, borrarlas
+                    <Button
+                      variant="danger"
+                      onClick={deleteTestSelected}
+                      disabled={deletingTest}
+                    >
+                      {deletingTest ? "Borrando…" : "Sí, borrarlos"}
                     </Button>
                     <Button
                       variant="outline"
-                      onClick={() => setConfirmDeleteLocal(false)}
+                      onClick={() => setConfirmDeleteTest(false)}
+                      disabled={deletingTest}
                     >
                       Cancelar
                     </Button>

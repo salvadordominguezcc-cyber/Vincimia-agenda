@@ -32,6 +32,7 @@ import type {
   SourceType,
   StatusType,
 } from "./types";
+import { SPECIALTY_LABEL, STATUS_LABEL } from "./types";
 import type { FeedbackItem, ReviewRequest } from "./reviews";
 
 const KEY = "vincimia-agenda-demo-v1";
@@ -279,6 +280,194 @@ export function clearDemoData(data: StoreData): StoreData {
     reviewRequests: [],
     conversations: [],
     demoCleared: true,
+  };
+  saveStore(next);
+  return next;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** ¿Este id ya vive en la nube? (id UUID, no "apt-..." ni "svc-...").
+ *  Las tablas de la nube usan UUID, así que un id de ejemplo con
+ *  texto nunca puede estar ahí; solo los doctores de ejemplo
+ *  (a111...-a555...) tienen id UUID y sí pueden estar en la nube. */
+export function isUuidId(id: string): boolean {
+  return UUID_RE.test(id);
+}
+
+/** Renglón borrable del selector "Borrar datos de prueba" en
+ *  Ajustes: solo datos de ejemplo (id de seed) y citas locales de
+ *  prueba. Los datos reales nunca aparecen aquí. */
+export type TestItemKind =
+  | "appointments"
+  | "contacts"
+  | "services"
+  | "doctors"
+  | "promoters";
+
+export interface TestItem {
+  kind: TestItemKind;
+  id: string;
+  label: string;
+  detail: string;
+  badge: "Ejemplo" | "Prueba";
+}
+
+/** Lista lo borrable del selector, agrupado por tipo en la página.
+ *  Citas: las de ejemplo (id de seed) y las locales de prueba (id
+ *  no UUID, solo viven en este aparato). Clientes, servicios,
+ *  doctores y promotores: solo filas con id de ejemplo. Una fila de
+ *  ejemplo no se ofrece si una cita que queda (no de ejemplo)
+ *  todavía la usa, para no dejarla sin doctor, servicio o cliente.
+ *  Las citas de la nube (id UUID) nunca salen: esas se borran en
+ *  Agenda. */
+export function listTestItems(data: StoreData): TestItem[] {
+  const items: TestItem[] = [];
+  const appointments = data.appointments ?? [];
+  const isDemoAppt = (a: Appointment) =>
+    DEMO_SEED_APPOINTMENT_IDS.includes(a.id);
+  // La cita de ejemplo apunta a un cliente de ejemplo: eso no
+  // protege la fila; solo protege una cita que queda y no es de
+  // ejemplo (una cita real o de prueba que usa ese doctor, servicio
+  // o cliente).
+  const usedByKeptAppt = (id: string) =>
+    appointments.some(
+      (a) =>
+        !isDemoAppt(a) &&
+        (a.doctor_id === id ||
+          a.service_id === id ||
+          a.contact_id === id ||
+          a.promoter_id === id)
+    );
+  for (const a of appointments) {
+    const detail =
+      `${serviceName(data, a.service_id)} · ${fmtDate(a.start_time)} ` +
+      `${fmtTime(a.start_time)} · ${doctorName(data, a.doctor_id)} · ` +
+      `${STATUS_LABEL[a.status] ?? a.status}`;
+    if (isDemoAppt(a)) {
+      items.push({
+        kind: "appointments",
+        id: a.id,
+        label: contactName(data, a.contact_id),
+        detail,
+        badge: "Ejemplo",
+      });
+    } else if (!isUuidId(a.id)) {
+      items.push({
+        kind: "appointments",
+        id: a.id,
+        label: contactName(data, a.contact_id),
+        detail,
+        badge: "Prueba",
+      });
+    }
+  }
+  for (const c of data.contacts ?? []) {
+    if (DEMO_SEED_CONTACT_IDS.includes(c.id) && !usedByKeptAppt(c.id)) {
+      items.push({
+        kind: "contacts",
+        id: c.id,
+        label: c.full_name,
+        detail: c.phone ?? "Sin teléfono",
+        badge: "Ejemplo",
+      });
+    }
+  }
+  for (const s of data.services ?? []) {
+    if (DEMO_SEED_SERVICE_IDS.includes(s.id) && !usedByKeptAppt(s.id)) {
+      items.push({
+        kind: "services",
+        id: s.id,
+        label: s.name,
+        detail: `$${s.price} · ${s.duration_minutes} min`,
+        badge: "Ejemplo",
+      });
+    }
+  }
+  for (const d of data.doctors ?? []) {
+    if (DEMO_SEED_DOCTOR_IDS.includes(d.id) && !usedByKeptAppt(d.id)) {
+      items.push({
+        kind: "doctors",
+        id: d.id,
+        label: d.name,
+        detail: SPECIALTY_LABEL[d.specialty] ?? d.specialty,
+        badge: "Ejemplo",
+      });
+    }
+  }
+  for (const p of data.promoters ?? []) {
+    if (DEMO_SEED_PROMOTER_IDS.includes(p.id) && !usedByKeptAppt(p.id)) {
+      items.push({
+        kind: "promoters",
+        id: p.id,
+        label: p.name,
+        detail: p.code ? `Código ${p.code}` : "Sin código",
+        badge: "Ejemplo",
+      });
+    }
+  }
+  return items;
+}
+
+function isDemoSeedId(kind: TestItemKind, id: string): boolean {
+  switch (kind) {
+    case "appointments":
+      return DEMO_SEED_APPOINTMENT_IDS.includes(id);
+    case "contacts":
+      return DEMO_SEED_CONTACT_IDS.includes(id);
+    case "services":
+      return DEMO_SEED_SERVICE_IDS.includes(id);
+    case "doctors":
+      return DEMO_SEED_DOCTOR_IDS.includes(id);
+    case "promoters":
+      return DEMO_SEED_PROMOTER_IDS.includes(id);
+  }
+}
+
+/** Borra del almacén solo los renglones de prueba elegidos en el
+ *  selector. Una fila de ejemplo que todavía usa una cita que queda
+ *  y no es de ejemplo no se borra, para no dejarla sin doctor,
+ *  servicio o cliente. Si se borró algo de ejemplo, marca
+ *  demoCleared para que no se vuelva a sembrar. Los datos reales
+ *  nunca se tocan aquí: ni siquiera aparecen en el selector. */
+export function deleteTestItems(
+  data: StoreData,
+  selected: { kind: TestItemKind; id: string }[]
+): StoreData {
+  const idsByKind = new Map<TestItemKind, Set<string>>();
+  for (const s of selected) {
+    if (!idsByKind.has(s.kind)) idsByKind.set(s.kind, new Set());
+    idsByKind.get(s.kind)!.add(s.id);
+  }
+  const apptIds = idsByKind.get("appointments") ?? new Set<string>();
+  const appointments = (data.appointments ?? []).filter(
+    (a) => !apptIds.has(a.id)
+  );
+  const isDemoAppt = (a: Appointment) =>
+    DEMO_SEED_APPOINTMENT_IDS.includes(a.id);
+  const usedByKeptAppt = (id: string) =>
+    appointments.some(
+      (a) =>
+        !isDemoAppt(a) &&
+        (a.doctor_id === id ||
+          a.service_id === id ||
+          a.contact_id === id ||
+          a.promoter_id === id)
+    );
+  const drop = <T extends { id: string }>(kind: TestItemKind, rows: T[]): T[] => {
+    const ids = idsByKind.get(kind);
+    if (!ids || ids.size === 0) return rows;
+    return rows.filter((r) => !ids.has(r.id) || usedByKeptAppt(r.id));
+  };
+  const deletedDemo = selected.some((s) => isDemoSeedId(s.kind, s.id));
+  const next: StoreData = {
+    ...data,
+    appointments,
+    contacts: drop("contacts", data.contacts ?? []),
+    services: drop("services", data.services ?? []),
+    doctors: drop("doctors", data.doctors ?? []),
+    promoters: drop("promoters", data.promoters ?? []),
+    demoCleared: Boolean(data.demoCleared || deletedDemo),
   };
   saveStore(next);
   return next;
