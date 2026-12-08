@@ -413,7 +413,7 @@ async function fetchWithTimeout(
 }
 
 async function tryGemini(
-  orgName: string,
+  systemText: string,
   message: string
 ): Promise<string | null> {
   const key = process.env.GEMINI_API_KEY?.trim();
@@ -426,7 +426,7 @@ async function tryGemini(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           system_instruction: {
-            parts: [{ text: systemPrompt(orgName) }],
+            parts: [{ text: systemText }],
           },
           contents: [{ parts: [{ text: message }] }],
           generationConfig: { temperature: 0.6, maxOutputTokens: 300 },
@@ -448,7 +448,7 @@ async function tryGemini(
 }
 
 async function tryGroq(
-  orgName: string,
+  systemText: string,
   message: string
 ): Promise<string | null> {
   const key = process.env.GROQ_API_KEY?.trim();
@@ -467,7 +467,7 @@ async function tryGroq(
           temperature: 0.6,
           max_tokens: 300,
           messages: [
-            { role: "system", content: systemPrompt(orgName) },
+            { role: "system", content: systemText },
             { role: "user", content: message },
           ],
         }),
@@ -491,11 +491,32 @@ export async function replyWithAI(
   orgName: string,
   message: string
 ): Promise<{ reply: string; modo: Exclude<AiModo, "demo"> } | null> {
-  const gemini = await tryGemini(orgName, message);
+  const gemini = await tryGemini(systemPrompt(orgName), message);
   if (gemini) return { reply: gemini, modo: "ia-gemini" };
-  const groq = await tryGroq(orgName, message);
+  const groq = await tryGroq(systemPrompt(orgName), message);
   if (groq) return { reply: groq, modo: "ia-groq" };
   return null;
+}
+
+/** Igual que replyWithAI pero con un system prompt propio (resumen
+ *  de conversación, sugerencia de respuesta). Devuelve null si no
+ *  hay llaves o si la IA falló: el llamador cae a la versión local. */
+export async function aiChatWithPrompt(
+  systemText: string,
+  message: string,
+  ms = 12000
+): Promise<{ reply: string; modo: Exclude<AiModo, "demo"> } | null> {
+  const timeout = new Promise<null>((resolve) =>
+    setTimeout(() => resolve(null), ms)
+  );
+  const run = (async () => {
+    const gemini = await tryGemini(systemText, message);
+    if (gemini) return { reply: gemini, modo: "ia-gemini" as const };
+    const groq = await tryGroq(systemText, message);
+    if (groq) return { reply: groq, modo: "ia-groq" as const };
+    return null;
+  })();
+  return Promise.race([run, timeout]);
 }
 
 /** Igual que replyWithAI, con un tope TOTAL (10 s por defecto).

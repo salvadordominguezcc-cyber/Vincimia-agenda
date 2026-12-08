@@ -22,7 +22,9 @@
 
 export const runtime = "edge";
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseServer } from "@/lib/supabase";
+import { recordWhatsAppMessage } from "@/lib/inbox-record";
 import { formatClinicDate, formatClinicTime } from "@/lib/clinic-time";
 import {
   isFirstVisitCloud,
@@ -70,6 +72,7 @@ export async function GET(req: Request) {
 }
 
 interface IncomingMessage {
+  id?: string;
   from?: string;
   text?: { body?: string };
   type?: string;
@@ -112,6 +115,32 @@ async function sendBookingMechanism(
   }
 }
 
+/** Manda un texto por WhatsApp y, si llegó, lo guarda en la bandeja
+ *  de la nube como mensaje del bot. Si el envío falla, no se guarda
+ *  nada (no se finge un mensaje que el paciente no recibió). Si la
+ *  bandeja no existe todavía en la nube, el envío sigue igual. */
+async function sendAndRecord(
+  supabase: SupabaseClient,
+  organizationId: string,
+  to: string,
+  contactName: string | null,
+  text: string
+): Promise<void> {
+  try {
+    await sendWhatsAppText(to, text);
+  } catch {
+    return;
+  }
+  await recordWhatsAppMessage(
+    supabase,
+    organizationId,
+    to,
+    contactName,
+    text,
+    "bot"
+  ).catch(() => undefined);
+}
+
 /** Contesta con el cerebro unificado (Gemini, luego Groq, luego las
  *  respuestas locales demo) y, si quiere agendar, le manda el
  *  formulario dentro de WhatsApp (Flow). Si el Flow no está
@@ -120,28 +149,35 @@ async function sendBookingMechanism(
  *  ventana de 24 horas).
  *  Las respuestas del menú (1-4, ubicación, horario) se contestan
  *  ANTES de llamar a la IA: son fijas e inmediatas, y un "1" o un
- *  "Ubicacion" ya no dependen de que Gemini/Groq respondan a tiempo. */
+ *  "Ubicacion" ya no dependen de que Gemini/Groq respondan a tiempo.
+ *  Devuelve el texto que se le mandó al paciente (o null si no se
+ *  pudo enviar), para que el webhook lo guarde en la bandeja. */
 async function replyWithBrain(
   to: string,
   org: { name: string; slug: string },
   originalText: string,
   patientName: string | null
-): Promise<void> {
+): Promise<string | null> {
   const menu = menuReply(originalText, org.name);
   if (menu) {
-    await sendWhatsAppText(to, menu.reply).catch(() => undefined);
+    const sent = await sendWhatsAppText(to, menu.reply)
+      .then(() => true)
+      .catch(() => false);
     if (menu.wantsBooking || detectaIntencionCita(originalText)) {
       await sendBookingMechanism(to, org, patientName);
     }
-    return;
+    return sent ? menu.reply : null;
   }
   const ai = await replyWithAIBounded(org.name, originalText);
   const demo = demoReply(originalText, org.name);
   const reply = ai?.reply ?? demo.reply;
-  await sendWhatsAppText(to, reply).catch(() => undefined);
+  const sent = await sendWhatsAppText(to, reply)
+    .then(() => true)
+    .catch(() => false);
   if (detectaIntencionCita(originalText) || demo.wantsBooking) {
     await sendBookingMechanism(to, org, patientName);
   }
+  return sent ? reply : null;
 }
 
 /** El paciente completó el Flow (formulario dentro de WhatsApp):
@@ -275,20 +311,45 @@ export async function POST(req: Request) {
           // Nuevo paciente: el cerebro unificado contesta (precios,
           // póliza, valoración) y le pasa el link de reserva si
           // quiere agendar. Si el bot está apagado, el mensaje de
-          // antes.
+          // antes. Lo que escribió y lo que se le contestó se guardan
+          // en la bandeja de la nube (si existe) para que el equipo
+          // lo vea en el panel.
           const pilotOrg = await loadOrg(supabase, DEMO_ORG_ID);
+          const toUnknown = normalizeStoredPhone(msg.from) ?? msg.from;
+          await recordWhatsAppMessage(
+            supabase,
+            DEMO_ORG_ID,
+            toUnknown,
+            null,
+            msg.text.body.trim(),
+            "paciente",
+            msg.id ?? null
+          ).catch(() => undefined);
           if (pilotOrg?.whatsapp_bot_enabled) {
-            await replyWithBrain(
-              normalizeStoredPhone(msg.from) ?? msg.from,
+            const sentText = await replyWithBrain(
+              toUnknown,
               pilotOrg,
               msg.text.body.trim(),
               null
             );
+            if (sentText) {
+              await recordWhatsAppMessage(
+                supabase,
+                DEMO_ORG_ID,
+                toUnknown,
+                null,
+                sentText,
+                "bot"
+              ).catch(() => undefined);
+            }
           } else {
-            await sendWhatsAppText(
-              normalizeStoredPhone(msg.from) ?? msg.from,
+            await sendAndRecord(
+              supabase,
+              DEMO_ORG_ID,
+              toUnknown,
+              null,
               "Hola, gracias por escribir a Vincimia Agenda. No encontramos una cita con este número. Llama a la clínica para agendar."
-            ).catch(() => undefined);
+            );
           }
           continue;
         }
@@ -306,15 +367,37 @@ export async function POST(req: Request) {
           .limit(1);
         const apptRow = (appts as { id: string }[] | null)?.[0];
         const to = normalizeStoredPhone(msg.from) ?? msg.from;
+        // Se guarda lo que escribió el paciente en la bandeja de la
+        // nube (si existe); cada respuesta del bot se guarda después
+        // de enviarse, en su rama.
+        await recordWhatsAppMessage(
+          supabase,
+          contact.organization_id,
+          to,
+          contact.full_name,
+          msg.text.body.trim(),
+          "paciente",
+          msg.id ?? null
+        ).catch(() => undefined);
         if (!apptRow) {
           // Sin citas próximas: el cerebro contesta su pregunta y le
           // pasa el link de reserva si quiere agendar.
-          await replyWithBrain(
+          const sentText = await replyWithBrain(
             to,
             org,
             msg.text.body.trim(),
             contact.full_name
           );
+          if (sentText) {
+            await recordWhatsAppMessage(
+              supabase,
+              contact.organization_id,
+              to,
+              contact.full_name,
+              sentText,
+              "bot"
+            ).catch(() => undefined);
+          }
           continue;
         }
         const appt = await loadAppointmentFull(supabase, contact.organization_id, apptRow.id);
@@ -323,29 +406,38 @@ export async function POST(req: Request) {
         const time = formatClinicTime(appt.start_time);
         if (text.includes("confirmo") || text === "si" || text === "sí" || text === "acepto") {
           if (appt.status === "on_hold") {
-            await sendWhatsAppText(
+            await sendAndRecord(
+              supabase,
+              contact.organization_id,
               to,
+              contact.full_name,
               `Hola ${appt.contactName}, tu cita quedó en pausa porque el doctor atiende con anticipo. La clínica te va a confirmar los horarios propuestos.`
-            ).catch(() => undefined);
+            );
             continue;
           }
           await supabase
             .from("appointments")
             .update({ status: "confirmed", whatsapp_confirmed: true })
             .eq("id", appt.id);
-          await sendWhatsAppText(
+          await sendAndRecord(
+            supabase,
+            contact.organization_id,
             to,
+            contact.full_name,
             `Listo, ${appt.contactName}, tu cita de ${appt.serviceName} el ${date} a las ${time} quedó confirmada. Te esperamos.`
-          ).catch(() => undefined);
+          );
         } else if (text.includes("cancelar") || text === "no" || text.includes("no puedo")) {
           await supabase
             .from("appointments")
             .update({ status: "cancelled" })
             .eq("id", appt.id);
-          await sendWhatsAppText(
+          await sendAndRecord(
+            supabase,
+            contact.organization_id,
             to,
+            contact.full_name,
             `Entendido, ${appt.contactName}, tu cita de ${appt.serviceName} el ${date} a las ${time} quedó cancelada. Cuando quieras, puedes agendar otra.`
-          ).catch(() => undefined);
+          );
         } else if (preguntaSobreSuCita(text)) {
           const first = await isFirstVisitCloud(supabase, appt);
           const summary =
@@ -357,22 +449,41 @@ export async function POST(req: Request) {
               ? " Te recomendamos llegar 15 minutos antes para llenar tu historial clínico."
               : "") +
             " Responde Confirmo para confirmar o Cancelar para cancelarla.";
-          await sendWhatsAppText(to, summary).catch(() => undefined);
+          await sendAndRecord(
+            supabase,
+            contact.organization_id,
+            to,
+            contact.full_name,
+            summary
+          );
         } else {
           // Cualquier otra pregunta: el cerebro unificado contesta.
           // Si la cita sigue pendiente, se le recuerda que puede
           // confirmarla con un "Confirmo".
-          await replyWithBrain(
+          const sentText = await replyWithBrain(
             to,
             org,
             msg.text.body.trim(),
             contact.full_name
           );
-          if (appt.status === "pending") {
-            await sendWhatsAppText(
+          if (sentText) {
+            await recordWhatsAppMessage(
+              supabase,
+              contact.organization_id,
               to,
-              `Por cierto, tienes una cita de ${appt.serviceName} el ${date} a las ${time} pendiente de confirmar. Responde Confirmo para confirmarla.`
+              contact.full_name,
+              sentText,
+              "bot"
             ).catch(() => undefined);
+          }
+          if (appt.status === "pending") {
+            await sendAndRecord(
+              supabase,
+              contact.organization_id,
+              to,
+              contact.full_name,
+              `Por cierto, tienes una cita de ${appt.serviceName} el ${date} a las ${time} pendiente de confirmar. Responde Confirmo para confirmarla.`
+            );
           }
         }
         } catch {
