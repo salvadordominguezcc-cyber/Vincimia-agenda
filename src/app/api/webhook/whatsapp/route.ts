@@ -233,6 +233,12 @@ export async function POST(req: Request) {
     for (const change of changes) {
       const messages = change.value?.messages ?? [];
       for (const msg of messages) {
+        // Un mensaje que falle (Supabase, cita rota, envío) no debe
+        // tumbar todo el lote: antes, sin este try, una excepción
+        // devolvía 500 y Meta reintentaba lo mismo, y el paciente no
+        // recibía nada de ese lote. Cada mensaje se intenta por
+        // separado y el siguiente sigue.
+        try {
         // Respuesta del Flow (formulario dentro de WhatsApp): se
         // crea la cita pendiente, con o sin contacto previo.
         if (
@@ -368,6 +374,10 @@ export async function POST(req: Request) {
               `Por cierto, tienes una cita de ${appt.serviceName} el ${date} a las ${time} pendiente de confirmar. Responde Confirmo para confirmarla.`
             ).catch(() => undefined);
           }
+        }
+        } catch {
+          // Se sigue con el siguiente mensaje del lote.
+          continue;
         }
       }
     }

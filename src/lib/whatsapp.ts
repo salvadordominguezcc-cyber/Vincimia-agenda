@@ -42,14 +42,31 @@ interface GraphResponse {
 
 async function graphPost(body: Record<string, unknown>): Promise<string> {
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID as string;
-  const res = await fetch(`${GRAPH_API}/${phoneNumberId}/messages`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.WHATSAPP_TOKEN as string}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
+  // Tope de 6 s por envío: antes no había tope y un Meta lento
+  // dejaba colgada la función edge (~30 s) sin contestar nada y sin
+  // rastro — el paciente no recibía ni el texto ni el link (eso pasó
+  // el 2026-12-07 con el "1"). Con el tope, el envío falla rápido y
+  // el llamador sigue con el siguiente intento (plantilla/texto).
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  let res: Response;
+  try {
+    res = await fetch(`${GRAPH_API}/${phoneNumberId}/messages`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.WHATSAPP_TOKEN as string}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    throw new Error(
+      `WhatsApp Cloud API: sin respuesta en 6 s (${e instanceof Error ? e.message : String(e)})`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
   const json = (await res.json().catch(() => ({}))) as GraphResponse;
   if (!res.ok || !json.messages?.[0]?.id) {
     throw new Error(

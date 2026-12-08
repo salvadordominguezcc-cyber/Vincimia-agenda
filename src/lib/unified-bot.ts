@@ -33,17 +33,23 @@ export const WHATSAPP_CLINICA = {
   wa: "526633280701",
 } as const;
 
-/** Precios de bienvenida, solo para clientes de primera vez. */
+/** Precios de bienvenida, solo para clientes de primera vez.
+ *  Limpieza Profilaxis y Resina chica son DOS servicios distintos
+ *  (corrección de Salvador 2026-12-07): nunca se juntan en una sola
+ *  opción. Cada uno va en su propio renglón, y al agendar son
+ *  servicios separados del catálogo (limpieza_profilaxis y
+ *  resina_chica). Etiquetas decididas 2026-12-06: "Resina chica" y
+ *  "Reconstrucción de muela". */
 export const WELCOME_PRICES: { name: string; price: number }[] = [
   { name: "Limpieza Profilaxis", price: 250 },
   { name: "Limpieza Profunda", price: 350 },
-  { name: "Resina (caries chica)", price: 250 },
-  { name: "Reconstrucción con resina", price: 400 },
+  { name: "Resina chica", price: 250 },
+  { name: "Reconstrucción de muela", price: 400 },
   { name: "Brackets metálicos (al mes)", price: 400 },
 ];
 
 export function welcomePricesText(): string {
-  return WELCOME_PRICES.map((p) => `${p.name} $${p.price.toLocaleString("es-MX")}`).join(", ");
+  return WELCOME_PRICES.map((p) => `${p.name} $${p.price.toLocaleString("es-MX")}`).join("\n");
 }
 
 /** Dirección, horario y mapa reales de la clínica (los mismos del
@@ -233,6 +239,19 @@ export interface MenuReply {
  *  null para que lo atienda quien conoce la cita del paciente. */
 export function menuReply(message: string, orgName: string): MenuReply | null {
   const m = norm(message).trim();
+  // Saludos: se contestan con el saludo fijo + MENU_TEXT, ANTES de
+  // llamar a la IA. Antes no existía esta rama: un "hola" caía en
+  // la IA, que improvisaba su propio menú (el viejo: "Limpieza $250
+  // / Resina $250" en una sola opción) y a veces no contestaba.
+  if (/^(hola|buenos dias|buenas tardes|buenas noches|buen dia|que tal|saludos|hey|buenas)\b/.test(m)) {
+    return {
+      reply:
+        `¡Hola! Soy el bot de ${orgName}. ¿En qué te ayudo?\n\n` +
+        `${MENU_TEXT}\n\n` +
+        `O escríbeme lo que necesitas.`,
+      wantsBooking: false,
+    };
+  }
   const digit = /^([1-4])[.)]?$/.exec(m)?.[1];
   if (digit) {
     if (digit === "1") {
