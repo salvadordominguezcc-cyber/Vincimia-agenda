@@ -12,7 +12,9 @@
 // - Precios de bienvenida SOLO para clientes de primera vez (Foto 1):
 //   Limpieza Profilaxis $250, Limpieza Profunda $350, Resina (caries
 //   chica) $250, Reconstrucción con resina $400, Brackets metálicos
-//   $400 al mes (lunes). Blanqueamiento, implantes, extracción,
+//   $400 al mes (revisión mensual con ajuste; toda la semana, NO solo
+//   lunes — corrección 2026-11-28). Instalación completa $2,200.
+//   Blanqueamiento, implantes, extracción,
 //   coronas, prótesis y endodoncia NO tienen precio: se dice
 //   "pregunta por tu precio", nunca se inventa uno.
 // - Póliza Particular: sin costo de activación ($0); beneficios:
@@ -43,6 +45,21 @@ export const WELCOME_PRICES: { name: string; price: number }[] = [
 export function welcomePricesText(): string {
   return WELCOME_PRICES.map((p) => `${p.name} $${p.price.toLocaleString("es-MX")}`).join(", ");
 }
+
+/** Dirección, horario y mapa reales de la clínica (los mismos del
+ *  panel y de la reserva). El cerebro NO los inventa: están aquí,
+ *  y el prompt de la IA los lleva para poder contestar "ubicación". */
+export const CLINIC_ADDRESS =
+  "Plaza Pepys, Calz. Independencia y Blvd. López Mateos, 2do piso, Local 5, Mexicali, Baja California";
+export const CLINIC_HOURS = "Lunes a sábado, 9:00 a. m. a 6:00 p. m";
+export const CLINIC_MAPS_URL = "https://maps.google.com/?q=32.63685,-115.46605";
+
+/** Menú fijo del bot (opciones 1-4). Antes no existía en código:
+ *  la IA lo improvisaba en el saludo y un "1" no tenía respuesta
+ *  fija en ningún lado. Ahora el menú vive aquí: el saludo lo
+ *  muestra tal cual y "1"-"4" se contestan con menuReply. */
+export const MENU_TEXT =
+  "Elige una opción:\n1. Valoración gratis\n2. Precios de bienvenida\n3. Póliza Particular\n4. Ubicación y horarios";
 
 /** URL pública de reserva de la organización. */
 export function bookingUrl(org: { slug: string }, siteUrl?: string): string {
@@ -166,30 +183,114 @@ function norm(s: string): string {
     .replace(/[̀-ͯ]/g, "");
 }
 
+function preciosReply(): string {
+  return (
+    `Estos son los precios de bienvenida, solo para clientes de primera vez:\n` +
+    WELCOME_PRICES.map(
+      (p) => `• ${p.name} $${p.price.toLocaleString("es-MX")}`
+    ).join("\n") +
+    `\n\nPara blanqueamiento, implantes, extracción, coronas, prótesis y endodoncia, pregunta por tu precio.\n\n` +
+    `Con la póliza particular no pagas costo de activación y tienes descuentos hasta 50%.\n\n` +
+    `¿Quieres que te ayude a agendar?`
+  );
+}
+
+function polizaReply(): string {
+  return (
+    `Con la póliza particular no pagas costo de activación ($0).\n\n` +
+    `Te da:\n` +
+    `• Descuentos en tratamientos hasta 50%\n` +
+    `• Garantías\n` +
+    `• Pagos en abonos en tratamientos mayores\n` +
+    `• Consultas sin costo durante 1 año\n\n` +
+    `Se activa viniendo al consultorio y registrándote, abriendo tu expediente con nosotros. ` +
+    `La valoración sin costo se activa al asistir y registrarte.\n\n` +
+    `¿Quieres que te ayude a agendar tu valoración?`
+  );
+}
+
+function ubicacionReply(): string {
+  return (
+    `Estamos en ${CLINIC_ADDRESS}.\n` +
+    `Horario: ${CLINIC_HOURS}.\n` +
+    `Mapa: ${CLINIC_MAPS_URL}\n\n` +
+    `¿Quieres que te ayude a agendar tu cita?`
+  );
+}
+
+export interface MenuReply {
+  reply: string;
+  /** true solo para la opción 1 (valoración): el llamador abre el
+   *  mecanismo de reserva (Flow/link/webview/conversacional). */
+  wantsBooking: boolean;
+}
+
+/** Respuestas fijas del menú (1-4), de ubicación y de horario.
+ *  Se contestan ANTES de llamar a la IA: son inmediatas, no
+ *  dependen de Gemini/Groq y no se inventan. Devuelve null si el
+ *  mensaje no es del menú: el llamador sigue con el cerebro.
+ *  "donde es mi cita" NO es ubicación de la clínica: se devuelve
+ *  null para que lo atienda quien conoce la cita del paciente. */
+export function menuReply(message: string, orgName: string): MenuReply | null {
+  const m = norm(message).trim();
+  const digit = /^([1-4])[.)]?$/.exec(m)?.[1];
+  if (digit) {
+    if (digit === "1") {
+      return {
+        reply:
+          `¡Perfecto! La valoración es sin costo y se activa al asistir y registrarte en el consultorio. ` +
+          `Te ayudo a agendarla aquí mismo.`,
+        wantsBooking: true,
+      };
+    }
+    if (digit === "2") return { reply: preciosReply(), wantsBooking: false };
+    if (digit === "3") return { reply: polizaReply(), wantsBooking: false };
+    return { reply: ubicacionReply(), wantsBooking: false };
+  }
+  if (/^(0|menu|menú|inicio|opciones)$/.test(m)) {
+    return {
+      reply: `¡Hola! Soy el bot de ${orgName}. ${MENU_TEXT}`,
+      wantsBooking: false,
+    };
+  }
+  if (/mi cita|mi horario/.test(m)) return null;
+  if (
+    /ubicaci|direccion|donde queda|donde estan|donde es|como llego|mapa|como llegar/.test(
+      m
+    )
+  ) {
+    return { reply: ubicacionReply(), wantsBooking: false };
+  }
+  if (/horario|a que hora abren|cuando abren|a que hora cierran|horas de atencion/.test(m)) {
+    return {
+      reply:
+        `Nuestro horario es ${CLINIC_HOURS.toLowerCase()}.\n` +
+        `Estamos en ${CLINIC_ADDRESS}.`,
+      wantsBooking: false,
+    };
+  }
+  return null;
+}
+
 export function demoReply(message: string, orgName: string): DemoReply {
   const m = norm(message);
+
+  // El menú y la ubicación se contestan fijos, antes que nada.
+  const menu = menuReply(message, orgName);
+  if (menu) return menu;
 
   if (/^(hola|buenos|buenas|que tal|saludos|hey)\b/.test(m.trim())) {
     return {
       reply:
-        `¡Hola! Soy el bot de ${orgName}.\n\n` +
-        `¿En qué te puedo ayudar? Te puedo explicar nuestras promociones de bienvenida ` +
-        `y cómo obtenerlas con la póliza particular.`,
+        `¡Hola! Soy el bot de ${orgName}. ¿En qué te ayudo?\n\n` +
+        `${MENU_TEXT}\n\n` +
+        `O escríbeme lo que necesitas.`,
       wantsBooking: false,
     };
   }
   if (/poliza|membres|afiliar/.test(m)) {
     return {
-      reply:
-        `Con la póliza particular no pagas costo de activación ($0).\n\n` +
-        `Te da:\n` +
-        `• Descuentos en tratamientos hasta 50%\n` +
-        `• Garantías\n` +
-        `• Pagos en abonos en tratamientos mayores\n` +
-        `• Consultas sin costo durante 1 año\n\n` +
-        `Se activa viniendo al consultorio y registrándote, abriendo tu expediente con nosotros. ` +
-        `La valoración sin costo se activa al asistir y registrarte.\n\n` +
-        `¿Quieres que te mande el link para agendar tu valoración?`,
+      reply: polizaReply(),
       wantsBooking: false,
     };
   }
@@ -204,14 +305,7 @@ export function demoReply(message: string, orgName: string): DemoReply {
   }
   if (/precio|costo|cuanto|cuesta|limpieza|resina|reconstrucci|endodoncia|blanqueamiento|implante|extracci|corona|protesis|ortodoncia|bracket/.test(m)) {
     return {
-      reply:
-        `Estos son los precios de bienvenida, solo para clientes de primera vez:\n` +
-        WELCOME_PRICES.map(
-          (p) => `• ${p.name} $${p.price.toLocaleString("es-MX")}`
-        ).join("\n") +
-        `\n\nPara blanqueamiento, implantes, extracción, coronas, prótesis y endodoncia, pregunta por tu precio.\n\n` +
-        `Con la póliza particular no pagas costo de activación y tienes descuentos hasta 50%.\n\n` +
-        `¿Quieres que te mande el link para agendar?`,
+      reply: preciosReply(),
       wantsBooking: false,
     };
   }
@@ -223,23 +317,24 @@ export function demoReply(message: string, orgName: string): DemoReply {
       wantsBooking: false,
     };
   }
-  // Un "sí" solito es la respuesta al "¿Quieres que te mande el link?".
+  // Un "sí" solito es la respuesta al "¿Quieres que te ayude a agendar?".
+  // El mecanismo (Flow, link, webview o conversacional) lo pone el
+  // llamador; aquí solo se dice que sí se agenda.
   if (
     /^(s[ií]|claro( que s[ií])?|va|[oó]rale|dale|perfecto|de acuerdo|sale|sim[oó]n)(,? por favor)?[.!?]*$/.test(
       message.trim().toLowerCase()
     )
   ) {
     return {
-      reply: `¡Perfecto! Te mando el link para agendar.`,
+      reply: `¡Perfecto! Te ayudo a agendar tu cita.`,
       wantsBooking: true,
     };
   }
   if (detectaIntencionCita(message)) {
     return {
       reply:
-        `¡Perfecto! Para agendarte necesito tu nombre y qué tratamiento quieres. ` +
-        `Te paso al WhatsApp del consultorio (${WHATSAPP_CLINICA.display}) para mandarte ` +
-        `la información de tu cita y tu link de reserva.`,
+        `¡Perfecto! Te ayudo a agendar tu cita. ` +
+        `Solo necesito tu nombre y qué tratamiento quieres.`,
       wantsBooking: true,
     };
   }
@@ -277,7 +372,10 @@ function systemPrompt(orgName: string): string {
     "Póliza particular: sin costo de activación ($0); beneficios: descuentos en tratamientos hasta 50%, garantías, pagos en abonos en tratamientos mayores y consultas sin costo durante 1 año.",
     "La valoración sin costo se activa SOLO cuando el paciente asiste y se registra en el consultorio (como póliza particular o con otra póliza). Nunca prometas la valoración gratis sin ese registro.",
     "Si el paciente quiere agendar, pídele su nombre y el tratamiento, y dile que lo pasarás al WhatsApp del consultorio para mandarle la información de su cita.",
-    "Nunca inventes horarios, doctores, direcciones ni precios.",
+    `Menú fijo cuando te saluden (no inventes otro):\n1. Valoración gratis\n2. Precios de bienvenida\n3. Póliza Particular\n4. Ubicación y horarios.`,
+    "Si el paciente contesta solo con un número del 1 al 4, responde según ese menú: 1 es la valoración gratis, 2 son los precios de bienvenida, 3 es la póliza particular, 4 es la ubicación y el horario.",
+    `Dirección de la clínica: ${CLINIC_ADDRESS}. Horario: ${CLINIC_HOURS}. Si preguntan dónde queda, la ubicación o el horario, da esa dirección y ese horario.`,
+    "Nunca inventes horarios, doctores ni precios.",
   ].join("\n");
 }
 
@@ -379,4 +477,21 @@ export async function replyWithAI(
   const groq = await tryGroq(orgName, message);
   if (groq) return { reply: groq, modo: "ia-groq" };
   return null;
+}
+
+/** Igual que replyWithAI, con un tope TOTAL (10 s por defecto).
+ *  El webhook corre en edge con límite de ~30 s y antes esperaba
+ *  hasta 40 s seguidos (20 s Gemini + 20 s Groq): si se pasaba, la
+ *  función moría antes de mandar nada y el paciente no recibía
+ *  respuesta (eso pasó el 2026-12-07 con "1" y "Ubicacion"). Con el
+ *  tope, si la IA tarda, se cae a la respuesta local a tiempo. */
+export async function replyWithAIBounded(
+  orgName: string,
+  message: string,
+  ms = 10000
+): Promise<{ reply: string; modo: Exclude<AiModo, "demo"> } | null> {
+  const timeout = new Promise<null>((resolve) =>
+    setTimeout(() => resolve(null), ms)
+  );
+  return Promise.race([replyWithAI(orgName, message), timeout]);
 }

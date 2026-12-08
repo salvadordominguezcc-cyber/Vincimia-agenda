@@ -39,9 +39,20 @@ import { DEMO_ORG_ID } from "@/lib/demo-data";
 import {
   demoReply,
   detectaIntencionCita,
-  replyWithAI,
+  menuReply,
+  replyWithAIBounded,
   sendBookingLinkToPatient,
 } from "@/lib/unified-bot";
+import {
+  buildRegistroMessage,
+  chatServiceByKey,
+  createChatAppointment,
+} from "@/lib/server-chat-booking";
+import {
+  newFlowToken,
+  sendWhatsAppFlow,
+  whatsappFlowConfigured,
+} from "@/lib/whatsapp-flow";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -62,6 +73,10 @@ interface IncomingMessage {
   from?: string;
   text?: { body?: string };
   type?: string;
+  interactive?: {
+    type?: string;
+    nfm_reply?: { response_json?: string; body?: string; name?: string };
+  };
 }
 
 function findPhoneDigits(phone: string): string {
@@ -76,25 +91,125 @@ function preguntaSobreSuCita(textLower: string): boolean {
   );
 }
 
+/** Abre el mecanismo de reserva dentro de WhatsApp: el Flow si
+ *  está configurado (WHATSAPP_FLOW_ID), si no el link de reserva
+ *  de antes (plantilla link_reserva). */
+async function sendBookingMechanism(
+  to: string,
+  org: { name: string; slug: string },
+  patientName: string | null
+): Promise<void> {
+  if (whatsappFlowConfigured()) {
+    await sendWhatsAppFlow(to, newFlowToken(to)).catch(() =>
+      sendBookingLinkToPatient(to, org, { patientName }).catch(
+        () => undefined
+      )
+    );
+  } else {
+    await sendBookingLinkToPatient(to, org, { patientName }).catch(
+      () => undefined
+    );
+  }
+}
+
 /** Contesta con el cerebro unificado (Gemini, luego Groq, luego las
- *  respuestas locales demo) y, si quiere agendar, le manda el link
- *  de reserva (plantilla link_reserva, llega también fuera de la
- *  ventana de 24 horas). */
+ *  respuestas locales demo) y, si quiere agendar, le manda el
+ *  formulario dentro de WhatsApp (Flow). Si el Flow no está
+ *  configurado (falta WHATSAPP_FLOW_ID), le manda el link de reserva
+ *  de antes (plantilla link_reserva, llega también fuera de la
+ *  ventana de 24 horas).
+ *  Las respuestas del menú (1-4, ubicación, horario) se contestan
+ *  ANTES de llamar a la IA: son fijas e inmediatas, y un "1" o un
+ *  "Ubicacion" ya no dependen de que Gemini/Groq respondan a tiempo. */
 async function replyWithBrain(
   to: string,
   org: { name: string; slug: string },
   originalText: string,
   patientName: string | null
 ): Promise<void> {
-  const ai = await replyWithAI(org.name, originalText);
+  const menu = menuReply(originalText, org.name);
+  if (menu) {
+    await sendWhatsAppText(to, menu.reply).catch(() => undefined);
+    if (menu.wantsBooking || detectaIntencionCita(originalText)) {
+      await sendBookingMechanism(to, org, patientName);
+    }
+    return;
+  }
+  const ai = await replyWithAIBounded(org.name, originalText);
   const demo = demoReply(originalText, org.name);
   const reply = ai?.reply ?? demo.reply;
   await sendWhatsAppText(to, reply).catch(() => undefined);
   if (detectaIntencionCita(originalText) || demo.wantsBooking) {
-    await sendBookingLinkToPatient(to, org, { patientName }).catch(
-      () => undefined
-    );
+    await sendBookingMechanism(to, org, patientName);
   }
+}
+
+/** El paciente completó el Flow (formulario dentro de WhatsApp):
+ *  Meta manda un mensaje interactivo con el nfm_reply. Se crea la
+ *  cita pendiente con las mismas reglas del agente de voz y se le
+ *  dice que su solicitud quedó registrada (la clínica confirma
+ *  después por WhatsApp; Vincimia no manda confirmación). */
+async function handleFlowReply(
+  from: string,
+  responseJson: string
+): Promise<void> {
+  const to = normalizeStoredPhone(from) ?? from;
+  let data: {
+    nombre?: string;
+    tratamiento?: string;
+    fecha?: string;
+    hora?: string;
+  };
+  try {
+    data = JSON.parse(responseJson) as typeof data;
+  } catch {
+    return;
+  }
+  const service = chatServiceByKey(String(data.tratamiento ?? "").trim());
+  if (!service || !data.nombre || !data.fecha || !data.hora) {
+    await sendWhatsAppText(
+      to,
+      "No me llegó completo el formulario. Escríbeme \"agendar\" y lo intentamos de nuevo."
+    ).catch(() => undefined);
+    return;
+  }
+  const supabase = supabaseServer();
+  if (!supabase) return;
+  const res = await createChatAppointment(supabase, {
+    source: "whatsapp_flow",
+    fullName: String(data.nombre).trim(),
+    phone: to,
+    serviceKey: service.key,
+    date: String(data.fecha).trim(),
+    time: String(data.hora).trim(),
+    idempotencyKey: `whatsapp_flow:${to}:${data.fecha}:${data.hora}:${service.key}`,
+  });
+  if (res.ok) {
+    await sendWhatsAppText(
+      to,
+      buildRegistroMessage({
+        servicio: res.servicio,
+        fecha: res.fecha,
+        horaInicio: res.horaInicio,
+        conWhatsApp: true,
+      })
+    ).catch(() => undefined);
+    return;
+  }
+  if (res.motivo === "ocupado") {
+    await sendWhatsAppText(
+      to,
+      "Ese horario se acaba de ocupar. Te abro de nuevo el formulario para que elijas otro horario."
+    ).catch(() => undefined);
+    if (whatsappFlowConfigured()) {
+      await sendWhatsAppFlow(to, newFlowToken(to)).catch(() => undefined);
+    }
+    return;
+  }
+  await sendWhatsAppText(
+    to,
+    `${res.mensaje} Escríbeme "agendar" para intentarlo de nuevo.`
+  ).catch(() => undefined);
 }
 
 export async function POST(req: Request) {
@@ -118,6 +233,19 @@ export async function POST(req: Request) {
     for (const change of changes) {
       const messages = change.value?.messages ?? [];
       for (const msg of messages) {
+        // Respuesta del Flow (formulario dentro de WhatsApp): se
+        // crea la cita pendiente, con o sin contacto previo.
+        if (
+          msg.type === "interactive" &&
+          msg.from &&
+          msg.interactive?.type === "nfm_reply"
+        ) {
+          await handleFlowReply(
+            msg.from,
+            msg.interactive.nfm_reply?.response_json ?? ""
+          ).catch(() => undefined);
+          continue;
+        }
         if (msg.type !== "text" || !msg.from || !msg.text?.body) continue;
         const fromDigits = findPhoneDigits(msg.from);
         const text = msg.text.body.trim().toLowerCase();
@@ -217,7 +345,8 @@ export async function POST(req: Request) {
           const summary =
             `Hola ${appt.contactName}, tienes una cita de ${appt.serviceName}` +
             `${appt.doctorName ? ` con ${appt.doctorName}` : ""} el ${date} a las ${time} ` +
-            `(${appt.status === "confirmed" ? "confirmada" : appt.status === "on_hold" ? "en pausa, esperando los horarios del doctor" : "pendiente de confirmar"}).` +
+            `(${appt.status === "confirmed" ? "confirmada" : appt.status === "on_hold" ? "en pausa, esperando los horarios del doctor" : "pendiente de confirmar"}). ` +
+            `Estamos en Plaza Pepys, segundo piso, local 5, Mexicali.` +
             (first
               ? " Te recomendamos llegar 15 minutos antes para llenar tu historial clínico."
               : "") +

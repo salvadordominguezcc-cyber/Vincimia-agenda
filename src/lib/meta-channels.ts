@@ -32,8 +32,14 @@ import {
   buildHandoff,
   demoReply,
   detectaIntencionCita,
-  replyWithAI,
+  menuReply,
+  replyWithAIBounded,
 } from "./unified-bot";
+import {
+  handleConversationalBooking,
+  startConversationalBooking,
+  type ConvSender,
+} from "./chat-booking-conv";
 
 export const GRAPH_API = "https://graph.facebook.com/v21.0";
 
@@ -127,14 +133,21 @@ export interface MetaIncomingEvent {
 
 interface MessagingEntry {
   sender?: { id?: string };
-  message?: { mid?: string; text?: string; is_echo?: boolean };
+  message?: {
+    mid?: string;
+    text?: string;
+    is_echo?: boolean;
+    quick_reply?: { payload?: string };
+  };
   postback?: { payload?: string };
 }
 
 /** Saca los mensajes de texto de una entrada de webhook de Messenger
  *  o Instagram (entry.messaging). Ignora los ecos de nuestros propios
  *  mensajes y los adjuntos sin texto. Un postback (botón "Empezar")
- *  se trata como un "Hola". */
+ *  se trata como un "Hola". Una respuesta rápida (quick reply) llega
+ *  como texto con su payload: el payload manda, porque es lo que
+ *  identifica el botón del flujo de reserva (BK|...). */
 export function parseMetaMessagingEvents(
   entry: Record<string, unknown>
 ): MetaIncomingEvent[] {
@@ -146,6 +159,7 @@ export function parseMetaMessagingEvents(
     if (!senderId) continue;
     if (ev.message?.is_echo) continue;
     const text =
+      ev.message?.quick_reply?.payload?.trim() ||
       ev.message?.text?.trim() ||
       (ev.postback?.payload === "GET_STARTED"
         ? "Hola"
@@ -166,10 +180,9 @@ interface GraphSendResponse {
   error?: { message?: string; code?: number };
 }
 
-async function graphSend(
+async function graphSendRaw(
   channel: MetaChannel,
-  recipientId: string,
-  text: string
+  body: Record<string, unknown>
 ): Promise<string> {
   const token = metaToken(channel);
   if (!token) throw new Error(metaPendingReason(channel));
@@ -179,10 +192,7 @@ async function graphSend(
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      recipient: { id: recipientId },
-      message: { text },
-    }),
+    body: JSON.stringify(body),
   });
   const json = (await res.json().catch(() => ({}))) as GraphSendResponse;
   if (!res.ok || !json.message_id) {
@@ -192,6 +202,81 @@ async function graphSend(
     );
   }
   return json.message_id;
+}
+
+/** Mensaje de texto libre por Graph API (POST /me/messages). */
+export async function graphSend(
+  channel: MetaChannel,
+  recipientId: string,
+  text: string
+): Promise<string> {
+  return graphSendRaw(channel, {
+    recipient: { id: recipientId },
+    message: { text },
+  });
+}
+
+/** Mensaje con respuestas rápidas (botones). Los títulos no pueden
+ *  pasar de 20 caracteres en Meta; el payload identifica el botón
+ *  (flujo de reserva: BK|...). */
+export async function graphSendQuickReplies(
+  channel: MetaChannel,
+  recipientId: string,
+  text: string,
+  replies: { title: string; payload: string }[]
+): Promise<string> {
+  return graphSendRaw(channel, {
+    recipient: { id: recipientId },
+    message: {
+      text,
+      quick_replies: replies.map((r) => ({
+        content_type: "text",
+        title: r.title.slice(0, 20),
+        payload: r.payload,
+      })),
+    },
+  });
+}
+
+/** Mensaje con botón que abre una página web dentro de Messenger
+ *  (webview): el formulario de reserva. No usa messenger_extensions
+ *  (no exige dominio en lista blanca): la página se abre en el
+ *  navegador dentro de Messenger y el paciente la cierra al terminar. */
+export async function graphSendWebviewButton(
+  channel: MetaChannel,
+  recipientId: string,
+  text: string,
+  buttonTitle: string,
+  url: string
+): Promise<string> {
+  return graphSendRaw(channel, {
+    recipient: { id: recipientId },
+    message: {
+      attachment: {
+        type: "template",
+        payload: {
+          template_type: "button",
+          text,
+          buttons: [
+            {
+              type: "web_url",
+              url,
+              title: buttonTitle.slice(0, 20),
+              webview_height_ratio: "tall",
+            },
+          ],
+        },
+      },
+    },
+  });
+}
+
+/** URL pública del sitio (para el webview de reserva). */
+export function siteUrl(): string {
+  return (
+    process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+    "https://vincimia-agenda.pages.dev"
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -312,10 +397,14 @@ export async function recordInboxMessage(
  * Atiende un mensaje que llegó por Messenger o Instagram.
  * 1. Resuelve el negocio por el id de la página/cuenta (migración 009).
  * 2. Guarda el mensaje en la bandeja (migración 006), si las tablas existen.
- * 3. Si el bot unificado del canal está activado para ese negocio,
- *    contesta con el cerebro unificado (Gemini, luego Groq, luego
- *    demo marcada). Cuando el paciente quiere agendar, la respuesta
- *    lleva el link del WhatsApp único del consultorio.
+ * 3. Reserva dentro del chat (sin link): si el paciente quiere
+ *    agendar, en Messenger se le manda el formulario en webview y en
+ *    Instagram se inicia el flujo conversacional con botones. La cita
+ *    nace pendiente; nunca se manda el link de WhatsApp para esto.
+ * 4. Lo demás lo contesta el bot unificado (Gemini, luego Groq, luego
+ *    demo marcada). Cuando el paciente quiere agendar pero el flujo
+ *    no puede arrancar (falta la migración 013), la respuesta lleva
+ *    el link del WhatsApp único del consultorio, como antes.
  * Sin token, sin negocio o sin bot activado, no se contesta nada:
  * se responde 200 para que Meta no reintente en bucle.
  */
@@ -362,12 +451,123 @@ export async function handleMetaIncoming(
       reason: `El bot de ${META_CHANNEL_LABEL[channel]} está apagado para este negocio. El mensaje quedó en la bandeja.`,
     };
   }
-  const ai = await replyWithAI(org.name, event.text);
+  const supabase = supabaseServer();
+  // Respuestas fijas del menú (1-4, ubicación, horario): se
+  // contestan sin IA y sin abrir el flujo de reserva, salvo la
+  // opción 1 (valoración), que sí abre el flujo.
+  const menu = menuReply(event.text, org.name);
+  const wantsBooking =
+    detectaIntencionCita(event.text) ||
+    demoReply(event.text, org.name).wantsBooking ||
+    menu?.wantsBooking === true;
+  if (menu && !menu.wantsBooking) {
+    try {
+      await graphSend(channel, event.senderId, menu.reply);
+    } catch (e) {
+      return {
+        ok: false,
+        recorded,
+        replied: false,
+        reason: `${META_CHANNEL_LABEL[channel]} no pudo enviar el mensaje: ${String(e)}`,
+      };
+    }
+    return {
+      ok: true,
+      recorded,
+      replied: true,
+      modo: "demo",
+      reason: "Respuesta fija del menú (sin IA).",
+    };
+  }
+  // --- Reserva dentro del chat (sin link) ---
+  if (supabase && (wantsBooking || event.text.startsWith("BK|"))) {
+    if (channel === "facebook") {
+      // Messenger: formulario en webview dentro del chat.
+      const url =
+        `${siteUrl()}/reserva-chat?org=${encodeURIComponent(org.slug)}` +
+        `&canal=messenger&sender=${encodeURIComponent(event.senderId)}`;
+      try {
+        await graphSendWebviewButton(
+          channel,
+          event.senderId,
+          "Agenda tu cita aquí mismo, sin salir de Messenger. Te pedimos tu nombre, el tratamiento, el día y la hora.",
+          "Agendar cita",
+          url
+        );
+        return {
+          ok: true,
+          recorded,
+          replied: true,
+          modo: "demo",
+          reason: "Formulario de reserva dentro de Messenger (webview).",
+        };
+      } catch (e) {
+        return {
+          ok: false,
+          recorded,
+          replied: false,
+          reason: `Messenger no pudo enviar el formulario: ${String(e)}`,
+        };
+      }
+    }
+    // Instagram: flujo conversacional con botones.
+    const sender: ConvSender = {
+      sendText: async (text: string) => {
+        await graphSend(channel, event.senderId, text);
+      },
+      sendQuickReplies: async (text: string, replies) => {
+        await graphSendQuickReplies(
+          channel,
+          event.senderId,
+          text,
+          replies
+        );
+      },
+    };
+    const convCtx = {
+      supabase,
+      orgId: org.id,
+      orgSlug: org.slug,
+      orgName: org.name,
+      channel: "instagram_dm" as const,
+      senderId: event.senderId,
+      text: event.text,
+      sender,
+    };
+    const conv = await handleConversationalBooking(convCtx).catch(() => ({
+      handled: false,
+      tableMissing: false,
+    }));
+    if (conv.handled) {
+      return {
+        ok: true,
+        recorded,
+        replied: true,
+        modo: "demo",
+        reason: "Reserva dentro de Instagram (conversacional).",
+      };
+    }
+    if (!conv.tableMissing) {
+      const started = await startConversationalBooking(convCtx).catch(() => ({
+        started: false,
+      }));
+      if (started.started) {
+        return {
+          ok: true,
+          recorded,
+          replied: true,
+          modo: "demo",
+          reason: "Reserva dentro de Instagram (conversacional).",
+        };
+      }
+    }
+    // Sin tabla de estados (migración 013 pendiente): se sigue al
+    // pase a WhatsApp de antes, no se deja al paciente sin respuesta.
+  }
+  const ai = await replyWithAIBounded(org.name, event.text);
   const demo = demoReply(event.text, org.name);
   const reply = ai?.reply ?? demo.reply;
   const modo = ai?.modo ?? "demo";
-  const wantsBooking =
-    detectaIntencionCita(event.text) || demo.wantsBooking;
   const treatment =
     /limpieza/i.test(event.text)
       ? "Limpieza"
