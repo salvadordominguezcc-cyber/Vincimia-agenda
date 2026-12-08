@@ -7,7 +7,10 @@
 // de la conversación (ruta /api/inbox/send) cuando ese canal está
 // conectado en el servidor; si no lo está, se guarda como borrador
 // local y la página dice por qué no se envió. Nada se finge como
-// enviado. Los canales Messenger e Instagram usan los webhooks
+// enviado. El botón "Reiniciar conversación" borra el historial del
+// chat y el estado del bot para ese contacto (ruta /api/inbox/reset
+// en la nube; solo en este aparato para las conversaciones de
+// ejemplo), con doble confirmación. No borra citas ni pacientes. Los canales Messenger e Instagram usan los webhooks
 // /api/webhook/messenger y /api/webhook/instagram (migración 009,
 // sin aplicar todavía).
 "use client";
@@ -76,6 +79,9 @@ export default function BandejaPage() {
   } | null>(null);
   const [sendBusy, setSendBusy] = useState(false);
   const [sendResult, setSendResult] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetConfirm, setResetConfirm] = useState(false);
+  const [resetResult, setResetResult] = useState("");
 
   useEffect(() => {
     const list = load();
@@ -159,6 +165,60 @@ export default function BandejaPage() {
   /** Envía la respuesta por el canal de la conversación. Si el canal
    *  no está conectado o no hay destinatario, NO se finge el envío:
    *  se guarda como borrador y se dice por qué. */
+  /** Limpia el historial de la conversación seleccionada en este
+   *  aparato: sin mensajes, abierta y sin asignar. El bot vuelve a
+   *  empezar desde cero con este contacto. */
+  const resetLocal = () => {
+    if (!selected) return;
+    save(convs.map((c) =>
+      c.id === selected.id
+        ? { ...c, messages: [], lastMessage: "", status: "abierta" as const, assignedTo: null, assignedRole: null, updatedAt: new Date().toISOString() }
+        : c
+    ));
+  };
+
+  /** Reinicia la conversación: con doble confirmación. Las
+   *  conversaciones de ejemplo ("conv-...") solo viven en este
+   *  aparato y se reinician en local; las de la nube se reinician
+   *  también en el servidor (POST /api/inbox/reset) para que el
+   *  historial y el estado del bot se borren de verdad. */
+  const resetConversation = async () => {
+    if (!selected || resetBusy) return;
+    setResetBusy(true);
+    setResetResult("");
+    try {
+      if (selected.id.startsWith("conv-")) {
+        resetLocal();
+        setResetResult("Conversación reiniciada en este aparato (ejemplo local). El historial se borró y el bot vuelve a empezar desde cero con este contacto.");
+        return;
+      }
+      const store = loadStore();
+      const res = await fetch("/api/inbox/reset", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${store.org.excel_webhook_secret}`,
+        },
+        body: JSON.stringify({
+          organization_id: store.org.id,
+          conversation_id: selected.id,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; message?: string };
+      if (json.ok) {
+        resetLocal();
+        setResetResult(json.message ?? "Conversación reiniciada.");
+      } else {
+        setResetResult(`No se pudo reiniciar: ${json.message ?? "error desconocido"} El historial quedó intacto.`);
+      }
+    } catch (e) {
+      setResetResult(`No se pudo reiniciar: ${String(e)} El historial quedó intacto.`);
+    } finally {
+      setResetBusy(false);
+      setResetConfirm(false);
+    }
+  };
+
   const sendReply = async () => {
     if (!selected || !draft.trim() || sendBusy) return;
     const recipient = recipientOf(selected);
@@ -259,7 +319,7 @@ export default function BandejaPage() {
           {visible.map((c) => (
             <button
               key={c.id}
-              onClick={() => setSelectedId(c.id)}
+              onClick={() => { setSelectedId(c.id); setResetConfirm(false); setResetResult(""); }}
               className={`w-full rounded-xl border bg-white p-3 text-left ${selectedId === c.id ? "border-brand-500 ring-1 ring-brand-500" : ""}`}
             >
               <div className="flex items-center gap-2">
@@ -323,7 +383,27 @@ export default function BandejaPage() {
               ) : (
                 <Button size="sm" variant="outline" onClick={reopen}>Reabrir</Button>
               )}
+              {!resetConfirm ? (
+                <Button size="sm" variant="outline" onClick={() => setResetConfirm(true)}>
+                  Reiniciar conversación
+                </Button>
+              ) : (
+                <>
+                  <span className="self-center text-sm text-red-700">
+                    ¿Seguro? Se borra el historial y el bot vuelve a empezar desde cero con este contacto.
+                  </span>
+                  <Button size="sm" variant="danger" onClick={resetConversation} disabled={resetBusy}>
+                    {resetBusy ? "Reiniciando…" : "Sí, reiniciar"}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setResetConfirm(false)}>
+                    Cancelar
+                  </Button>
+                </>
+              )}
             </div>
+            {resetResult && (
+              <p className="mt-2 rounded-lg bg-slate-100 p-2 text-xs text-slate-700">{resetResult}</p>
+            )}
 
             <div className="mt-4">
               <label className="text-sm font-medium" htmlFor="respuesta">Escribir respuesta</label>
