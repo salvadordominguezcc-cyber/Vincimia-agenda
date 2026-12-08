@@ -15,8 +15,16 @@ export const runtime = "edge";
 import { supabaseServer } from "@/lib/supabase";
 import { clinicWallISO } from "@/lib/clinic-time";
 
-const MISSING_TABLE = /does not exist|42P01|PGRST205/i;
+const MISSING_TABLE =
+  /does not exist|42P01|PGRST205|schema cache|could not find the table/i;
 const MISSING_COLUMN = /column .* does not exist|42703|PGRST204/i;
+
+// PostgREST devuelve el código (PGRST205/42703) en error.code y el
+// texto en error.message: hay que mirar los dos, porque el mensaje
+// solo ("Could not find the table ... in the schema cache") no trae
+// ni "does not exist" ni el código.
+const errText = (e: { code?: string; message?: string } | null) =>
+  `${e?.code ?? ""} ${e?.message ?? ""}`;
 
 const ADVISOR_RE =
   /hablar con (una persona|alguien|un humano|un asesor)|quiero hablar|p[aá]same con|me pasas con|un asesor|persona real|encargado/i;
@@ -78,7 +86,7 @@ export async function GET(req: Request) {
     .order("updated_at", { ascending: false })
     .limit(100);
   if (convError) {
-    if (MISSING_TABLE.test(convError.message ?? "")) {
+    if (MISSING_TABLE.test(errText(convError))) {
       return Response.json({
         ok: false,
         tables_missing: true,
@@ -104,7 +112,7 @@ export async function GET(req: Request) {
       .select("id, tags, internal_notes, ai_summary, last_read_at")
       .in("id", ids);
     if (crmError) {
-      if (MISSING_COLUMN.test(crmError.message ?? "")) {
+      if (MISSING_COLUMN.test(errText(crmError))) {
         crmAvailable = false;
       } else {
         return Response.json({ ok: false, message: crmError.message }, { status: 500 });
@@ -131,7 +139,7 @@ export async function GET(req: Request) {
       .order("created_at", { ascending: true })
       .limit(5000);
     if (msgError) {
-      if (MISSING_TABLE.test(msgError.message ?? "")) {
+      if (MISSING_TABLE.test(errText(msgError))) {
         return Response.json({
           ok: false,
           tables_missing: true,

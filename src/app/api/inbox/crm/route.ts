@@ -12,6 +12,11 @@ export const runtime = "edge";
 import { supabaseServer } from "@/lib/supabase";
 
 const MISSING_COLUMN = /column .* does not exist|42703|PGRST204/i;
+
+// PostgREST trae el código (42703) en error.code y el texto en
+// error.message: se miran los dos.
+const errText = (e: { code?: string; message?: string } | null) =>
+  `${e?.code ?? ""} ${e?.message ?? ""}`;
 const CRM_MISSING_MESSAGE =
   "Falta aplicar la migración 014_bandeja_crm.sql en Supabase para guardar etiquetas, notas y lectura.";
 
@@ -84,7 +89,7 @@ export async function POST(req: Request) {
       .eq("id", conversationId)
       .single();
     if (readError) {
-      if (MISSING_COLUMN.test(readError.message ?? "")) {
+      if (MISSING_COLUMN.test(errText(readError))) {
         return Response.json({ ok: false, message: CRM_MISSING_MESSAGE }, { status: 409 });
       }
       return Response.json({ ok: false, message: readError.message }, { status: 500 });
@@ -113,7 +118,7 @@ export async function POST(req: Request) {
     .select("id, status, assigned_to, assigned_role, tags, internal_notes, last_read_at")
     .single();
   if (error) {
-    if (MISSING_COLUMN.test(error.message ?? "")) {
+    if (MISSING_COLUMN.test(errText(error))) {
       return Response.json({ ok: false, message: CRM_MISSING_MESSAGE }, { status: 409 });
     }
     return Response.json({ ok: false, message: error.message }, { status: 500 });
