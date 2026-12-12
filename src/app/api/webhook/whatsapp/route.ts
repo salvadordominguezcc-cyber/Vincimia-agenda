@@ -319,6 +319,10 @@ export async function POST(req: Request) {
             textoPaciente = r.text;
             textoBandeja = `[Nota de voz transcrita] ${r.text}`;
           } else {
+            // La razón queda en los logs de Cloudflare (error
+            // corto, sin llaves): antes se descartaba y un fallo
+            // de voz no dejaba rastro.
+            console.warn(`[voz] no se pudo transcribir: ${r.error}`);
             vozSinTranscribir = true;
             textoBandeja = "[Nota de voz recibida, no se pudo transcribir]";
           }
@@ -361,8 +365,14 @@ export async function POST(req: Request) {
             "paciente",
             msg.id ?? null
           ).catch(() => undefined);
-          const orgVoz = await loadOrg(supabase, orgIdVoz);
-          if (orgVoz?.whatsapp_bot_enabled) {
+          // El respaldo no depende de que la org cargue: si
+          // loadOrg falla o devuelve null, se manda igual (como
+          // la rama de texto de desconocido). Solo se respeta el
+          // interruptor cuando la org sí cargó y está apagado.
+          const orgVoz = await loadOrg(supabase, orgIdVoz).catch(
+            () => null
+          );
+          if (!orgVoz || orgVoz.whatsapp_bot_enabled) {
             await sendAndRecord(
               supabase,
               orgIdVoz,

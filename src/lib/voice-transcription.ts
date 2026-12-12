@@ -56,8 +56,13 @@ export async function transcribeVoiceNote(
     form.append("model", WHISPER_MODEL);
     form.append("language", "es");
     form.append("response_format", "json");
+    // Tope de 9 s: el camino completo de la nota de voz
+    // (descarga 6 s + Whisper + Supabase + envío 6 s) tiene que
+    // caber en el límite de la función edge (~30 s) con margen
+    // para mandar el respaldo si algo falla. Con 20 s la función
+    // moría antes de contestar (2026-12-11).
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
+    const timer = setTimeout(() => ctrl.abort(), 9000);
     let res: Response;
     try {
       res = await fetch(GROQ_TRANSCRIPTIONS_URL, {

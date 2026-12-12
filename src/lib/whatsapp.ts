@@ -38,38 +38,75 @@ export function whatsappVerifyToken(): string | null {
 /** Descarga un medio entrante de WhatsApp (p. ej. una nota de voz)
  *  por su media id: primero se pide la URL temporal a Graph y
  *  luego se baja con el mismo token. Nunca lanza: devuelve null
- *  si no se pudo (sin token, medio vencido o demasiado grande). */
+ *  si no se pudo (sin token, medio vencido o demasiado grande).
+ *  Presupuesto total de descarga: 6 s entre los dos pasos (la meta
+ *  sola se topa a 5 s), para que descarga + transcripción +
+ *  envío quepan en el límite de la función edge (~30 s). Antes la
+ *  meta no tenía tope y los bytes tenían 15 s: la función moría
+ *  antes de mandar hasta el mensaje de respaldo (2026-12-11).
+ *  El tope cubre también la lectura del cuerpo, no solo headers. */
 export async function downloadWhatsAppMedia(
   mediaId: string
 ): Promise<{ bytes: Uint8Array; contentType?: string } | null> {
   const token = process.env.WHATSAPP_TOKEN?.trim();
   if (!token || !mediaId) return null;
   const headers = { Authorization: `Bearer ${token}` };
+  const limite = Date.now() + 6000;
+  const restante = () => Math.max(0, limite - Date.now());
   try {
-    const metaRes = await fetch(`${GRAPH_API}/${mediaId}`, { headers });
-    if (!metaRes.ok) return null;
-    const meta = (await metaRes.json()) as {
-      url?: string;
-      mime_type?: string;
-    };
-    if (!meta.url) return null;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
-    let res: Response;
+    const ctrlMeta = new AbortController();
+    const timerMeta = setTimeout(
+      () => ctrlMeta.abort(),
+      Math.min(5000, restante())
+    );
+    let meta: { url?: string; mime_type?: string };
     try {
-      res = await fetch(meta.url, { headers, signal: ctrl.signal });
+      const metaRes = await fetch(`${GRAPH_API}/${mediaId}`, {
+        headers,
+        signal: ctrlMeta.signal,
+      });
+      if (!metaRes.ok) {
+        console.warn(`[voz] meta de media HTTP ${metaRes.status}`);
+        return null;
+      }
+      meta = (await metaRes.json()) as { url?: string; mime_type?: string };
     } finally {
-      clearTimeout(timer);
+      clearTimeout(timerMeta);
     }
-    if (!res.ok) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.length === 0 || bytes.length > 25 * 1024 * 1024) return null;
-    return {
-      bytes,
-      contentType:
-        meta.mime_type ?? res.headers.get("content-type") ?? undefined,
-    };
-  } catch {
+    if (!meta.url) {
+      console.warn("[voz] meta de media sin URL");
+      return null;
+    }
+    const ctrlBytes = new AbortController();
+    const timerBytes = setTimeout(() => ctrlBytes.abort(), restante());
+    let bytes: Uint8Array;
+    let contentType: string | undefined;
+    try {
+      const res = await fetch(meta.url, {
+        headers,
+        signal: ctrlBytes.signal,
+      });
+      if (!res.ok) {
+        console.warn(`[voz] descarga de media HTTP ${res.status}`);
+        return null;
+      }
+      contentType =
+        meta.mime_type ?? res.headers.get("content-type") ?? undefined;
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } finally {
+      clearTimeout(timerBytes);
+    }
+    if (bytes.length === 0 || bytes.length > 25 * 1024 * 1024) {
+      console.warn(`[voz] media de tamaño inválido: ${bytes.length}`);
+      return null;
+    }
+    return { bytes, contentType };
+  } catch (e) {
+    console.warn(
+      `[voz] descarga de media falló: ${
+        (e as Error)?.name === "AbortError" ? "tiempo agotado" : "error de red"
+      }`
+    );
     return null;
   }
 }
