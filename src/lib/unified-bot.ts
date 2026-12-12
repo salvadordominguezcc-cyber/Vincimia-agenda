@@ -2,7 +2,7 @@
 // Decisión de Salvador (2026-11-26): UN SOLO BOT, SIN promotores
 // virtuales. Solo importa el canal (WhatsApp / Messenger / Instagram),
 // no qué promotor mandó al paciente. Este es el cerebro de ese bot:
-// Gemini primero, luego Groq, con respaldo local marcado como demo
+// Groq primero, luego DeepSeek, con respaldo local marcado como demo
 // ("sin conexión a la IA"). Lo usan los webhooks de Messenger e
 // Instagram (src/lib/meta-channels.ts). Nunca se importa desde un
 // componente del navegador: aquí se leen las llaves.
@@ -178,7 +178,7 @@ export function detectaIntencionCita(message: string): boolean {
 
 // ---------------------------------------------------------------------------
 // Respuestas locales (modo demo, "sin conexión a la IA").
-// Se usan cuando no hay llaves de Gemini/Groq, o si la IA falla.
+// Se usan cuando no hay llaves de Groq/DeepSeek, o si la IA falla.
 // Van marcadas como demo en la respuesta: nunca se hacen
 // pasar por una conexión real.
 // ---------------------------------------------------------------------------
@@ -239,7 +239,7 @@ export interface MenuReply {
 /** Respuestas fijas del menú (1-4), de ubicación, de horario y de
  *  intención de agendar ("agendar", "quiero cita", "sí" solo...).
  *  Se contestan ANTES de llamar a la IA: son inmediatas, no
- *  dependen de Gemini/Groq y no se inventan. Devuelve null si el
+  // dependen de Groq/DeepSeek y no se inventan. Devuelve null si el
  *  mensaje no es del menú: el llamador sigue con el cerebro.
  *  "donde es mi cita" NO es ubicación de la clínica: se devuelve
  *  null para que lo atienda quien conoce la cita del paciente. */
@@ -287,7 +287,7 @@ export function menuReply(message: string, orgName: string): MenuReply | null {
   // para que "tengo cita" no se confunda con querer agendar.
   if (/mi cita|mi horario|tengo cita|donde es mi cita|cuando es mi cita|que dia es mi cita/.test(m)) return null;
   // Intención de agendar: se contesta al instante con texto fijo y
-  // wantsBooking: true, sin depender de Gemini/Groq (igual que hoy
+  // wantsBooking: true, sin depender de Groq/DeepSeek (igual que hoy
   // hace el "1"). Va después de los saludos, de los dígitos 1-4,
   // del 0/menú y de la exclusión de "mi cita". Un "sí / claro / va"
   // solo es la respuesta al "¿Quieres que te ayude a agendar?".
@@ -394,18 +394,30 @@ export function demoReply(message: string, orgName: string): DemoReply {
 }
 
 // ---------------------------------------------------------------------------
-// Cerebro de IA (Gemini primero, luego Groq). Sin llaves o si la IA
-// falla, el llamador usa las respuestas locales y marca modo demo.
+// Cerebro de IA (Groq primero, luego DeepSeek; decisión de
+// Salvador 2026-12-11, igual que Vincimia Bot). Sin llaves o si la
+// IA falla, el llamador usa las respuestas locales y marca modo
+// demo. Nunca contestan dos modelos a la vez: se intenta en orden
+// y gana el primero que responda. Si falta GROQ_API_KEY en
+// Cloudflare, la cadena degrada a DeepSeek/demo sin romperse.
 // ---------------------------------------------------------------------------
 
-export type AiModo = "ia-gemini" | "ia-groq" | "demo";
+export type AiModo = "ia-groq" | "ia-deepseek" | "ia-gemini" | "demo";
 
 /** ¿Hay al menos una llave de IA configurada en el servidor? */
 export function aiConfigured(): boolean {
   return Boolean(
-    process.env.GEMINI_API_KEY?.trim() || process.env.GROQ_API_KEY?.trim()
+    process.env.GROQ_API_KEY?.trim() ||
+      process.env.DEEPSEEK_API_KEY?.trim()
   );
 }
+
+/** Modelos de la cadena (los mismos que Vincimia Bot). */
+const GROQ_MODEL = "openai/gpt-oss-120b";
+// deepseek-flash es el modelo barato vigente (deepseek-chat se
+// retiró en julio 2026); DEEPSEEK_MODEL opcional lo puede cambiar.
+const DEEPSEEK_MODEL =
+  process.env.DEEPSEEK_MODEL?.trim() || "deepseek-flash";
 
 function systemPrompt(orgName: string): string {
   return [
@@ -439,36 +451,40 @@ async function fetchWithTimeout(
   }
 }
 
-async function tryGemini(
+async function tryDeepSeek(
   systemText: string,
   message: string
 ): Promise<string | null> {
-  const key = process.env.GEMINI_API_KEY?.trim();
+  const key = process.env.DEEPSEEK_API_KEY?.trim();
   if (!key) return null;
   try {
     const res = await fetchWithTimeout(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(key)}`,
+      "https://api.deepseek.com/chat/completions",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({
-          system_instruction: {
-            parts: [{ text: systemText }],
-          },
-          contents: [{ parts: [{ text: message }] }],
-          generationConfig: { temperature: 0.6, maxOutputTokens: 300 },
+          model: DEEPSEEK_MODEL,
+          temperature: 0.6,
+          // El modo de razonamiento viene prendido: con 300 tokens
+          // la respuesta puede salir vacía.
+          max_tokens: 1000,
+          messages: [
+            { role: "system", content: systemText },
+            { role: "user", content: message },
+          ],
         }),
-      }
+      },
+      10000
     );
     if (!res.ok) return null;
     const json = (await res.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      choices?: { message?: { content?: string } }[];
     };
-    const text = json.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? "")
-      .join("")
-      .trim();
-    return text || null;
+    return json.choices?.[0]?.message?.content?.trim() || null;
   } catch {
     return null;
   }
@@ -490,15 +506,18 @@ async function tryGroq(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: "llama-3.3-70b-versatile",
+          model: GROQ_MODEL,
           temperature: 0.6,
-          max_tokens: 300,
+          // gpt-oss razona antes de contestar: con 300 tokens la
+          // respuesta puede salir vacía (igual que en Vincimia Bot).
+          max_tokens: 1000,
           messages: [
             { role: "system", content: systemText },
             { role: "user", content: message },
           ],
         }),
-      }
+      },
+      10000
     );
     if (!res.ok) return null;
     const json = (await res.json()) as {
@@ -511,17 +530,18 @@ async function tryGroq(
 }
 
 /**
- * Responde con IA. Devuelve null si no hay llaves o si la IA falló:
+ * Responde con IA: Groq primero, luego DeepSeek. Devuelve null si
+ * no hay llaves o si la IA falló:
  * el llamador cae a la respuesta local (modo demo).
  */
 export async function replyWithAI(
   orgName: string,
   message: string
 ): Promise<{ reply: string; modo: Exclude<AiModo, "demo"> } | null> {
-  const gemini = await tryGemini(systemPrompt(orgName), message);
-  if (gemini) return { reply: gemini, modo: "ia-gemini" };
   const groq = await tryGroq(systemPrompt(orgName), message);
   if (groq) return { reply: groq, modo: "ia-groq" };
+  const deepseek = await tryDeepSeek(systemPrompt(orgName), message);
+  if (deepseek) return { reply: deepseek, modo: "ia-deepseek" };
   return null;
 }
 
@@ -537,10 +557,10 @@ export async function aiChatWithPrompt(
     setTimeout(() => resolve(null), ms)
   );
   const run = (async () => {
-    const gemini = await tryGemini(systemText, message);
-    if (gemini) return { reply: gemini, modo: "ia-gemini" as const };
     const groq = await tryGroq(systemText, message);
     if (groq) return { reply: groq, modo: "ia-groq" as const };
+    const deepseek = await tryDeepSeek(systemText, message);
+    if (deepseek) return { reply: deepseek, modo: "ia-deepseek" as const };
     return null;
   })();
   return Promise.race([run, timeout]);
@@ -548,7 +568,7 @@ export async function aiChatWithPrompt(
 
 /** Igual que replyWithAI, con un tope TOTAL (10 s por defecto).
  *  El webhook corre en edge con límite de ~30 s y antes esperaba
- *  hasta 40 s seguidos (20 s Gemini + 20 s Groq): si se pasaba, la
+ *  hasta 40 s seguidos (20 s por cerebro): si se pasaba, la
  *  función moría antes de mandar nada y el paciente no recibía
  *  respuesta (eso pasó el 2026-12-07 con "1" y "Ubicacion"). Con el
  *  tope, si la IA tarda, se cae a la respuesta local a tiempo. */

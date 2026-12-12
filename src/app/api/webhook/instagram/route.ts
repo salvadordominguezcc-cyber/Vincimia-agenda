@@ -10,7 +10,7 @@
 //   si el negocio está registrado por su meta_instagram_id
 //   (migración 009).
 // - Si el bot de Instagram está activado para ese negocio, el bot
-//   unificado contesta (cerebro en src/lib/unified-bot.ts: Gemini,
+//   unificado contesta (cerebro en src/lib/unified-bot.ts: Groq,
 //   luego Groq, luego demo marcada "sin conexión a la IA"). Cuando el
 //   paciente quiere agendar, la respuesta lleva el link de WhatsApp
 //   del consultorio.

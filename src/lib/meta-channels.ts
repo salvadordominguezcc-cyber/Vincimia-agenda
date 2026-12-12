@@ -22,7 +22,7 @@
 //
 // El bot que contesta es el bot UNIFICADO (decisión 2026-11-26: un
 // solo bot, sin promotores virtuales; solo importa el canal). Su
-// cerebro es src/lib/unified-bot.ts (Gemini primero, luego Groq, con
+// cerebro es src/lib/unified-bot.ts (Groq primero, luego DeepSeek, con
 // respaldo demo marcado "sin conexión a la IA"). El pase a WhatsApp
 // único (+52 663 328 0701) no cambia: cuando el paciente quiere
 // agendar, el bot le pasa el link wa.me.
@@ -297,8 +297,8 @@ export interface MetaHandleResult {
   recorded: boolean;
   /** El bot contestó por el canal. */
   replied: boolean;
-  /** "ia-gemini" | "ia-groq" | "demo" cuando se contestó. */
-  modo?: "ia-gemini" | "ia-groq" | "demo";
+  /** "ia-groq" | "ia-deepseek" | "demo" cuando se contestó. */
+  modo?: "ia-groq" | "ia-deepseek" | "ia-gemini" | "demo";
   reason: string;
 }
 
@@ -401,7 +401,7 @@ export async function recordInboxMessage(
  *    agendar, en Messenger se le manda el formulario en webview y en
  *    Instagram se inicia el flujo conversacional con botones. La cita
  *    nace pendiente; nunca se manda el link de WhatsApp para esto.
- * 4. Lo demás lo contesta el bot unificado (Gemini, luego Groq, luego
+ * 4. Lo demás lo contesta el bot unificado (Groq, luego DeepSeek, luego
  *    demo marcada). Cuando el paciente quiere agendar pero el flujo
  *    no puede arrancar (falta la migración 013), la respuesta lleva
  *    el link del WhatsApp único del consultorio, como antes.

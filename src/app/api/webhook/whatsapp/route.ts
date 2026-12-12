@@ -10,8 +10,12 @@
 // - Pregunta por su propia cita (fecha/hora) → se le contesta su
 //   próxima cita (fecha, hora, servicio y doctor) y se le pide que
 //   escriba Confirmo o Cancelar.
+// - Nota de voz → se transcribe con Groq Whisper y entra como si
+//   el paciente la hubiera escrito (en la bandeja queda marcada
+//   "[Nota de voz transcrita] …"); si no se puede transcribir, se
+//   le pide que lo escriba por texto.
 // - Cualquier otra pregunta → contesta el cerebro unificado
-//   (src/lib/unified-bot.ts: Gemini, luego Groq, luego respuestas
+//   (src/lib/unified-bot.ts: Groq, luego DeepSeek, luego respuestas
 //   locales demo) y, si quiere agendar, le manda el link de reserva
 //   (plantilla link_reserva). Un número sin cita también recibe al
 //   cerebro, con la org piloto.
@@ -32,11 +36,13 @@ import {
   loadOrg,
 } from "@/lib/server-appointments";
 import {
+  downloadWhatsAppMedia,
   normalizeStoredPhone,
   sendWhatsAppText,
   whatsappConfigured,
   whatsappVerifyToken,
 } from "@/lib/whatsapp";
+import { transcribeVoiceNote } from "@/lib/voice-transcription";
 import { DEMO_ORG_ID } from "@/lib/demo-data";
 import {
   demoReply,
@@ -75,6 +81,8 @@ interface IncomingMessage {
   id?: string;
   from?: string;
   text?: { body?: string };
+  /** Nota de voz: type "audio", el medio se baja por su id. */
+  audio?: { id?: string; mime_type?: string; voice?: boolean };
   type?: string;
   interactive?: {
     type?: string;
@@ -141,7 +149,7 @@ async function sendAndRecord(
   ).catch(() => undefined);
 }
 
-/** Contesta con el cerebro unificado (Gemini, luego Groq, luego las
+/** Contesta con el cerebro unificado (Groq, luego DeepSeek, luego las
  *  respuestas locales demo) y, si quiere agendar, le manda el
  *  formulario dentro de WhatsApp (Flow). Si el Flow no está
  *  configurado (falta WHATSAPP_FLOW_ID), le manda el link de reserva
@@ -149,7 +157,7 @@ async function sendAndRecord(
  *  ventana de 24 horas).
  *  Las respuestas del menú (1-4, ubicación, horario) se contestan
  *  ANTES de llamar a la IA: son fijas e inmediatas, y un "1" o un
- *  "Ubicacion" ya no dependen de que Gemini/Groq respondan a tiempo.
+ *  "Ubicacion" ya no dependen de que Groq/DeepSeek respondan a tiempo.
  *  Devuelve el texto que se le mandó al paciente (o null si no se
  *  pudo enviar), para que el webhook lo guarde en la bandeja. */
 async function replyWithBrain(
@@ -290,9 +298,38 @@ export async function POST(req: Request) {
           ).catch(() => undefined);
           continue;
         }
-        if (msg.type !== "text" || !msg.from || !msg.text?.body) continue;
+        if (!msg.from) continue;
+        // Texto o nota de voz: la nota se descarga y se transcribe
+        // (Groq Whisper) y de ahí en adelante es como si el
+        // paciente la hubiera escrito. En la bandeja queda marcada
+        // como nota de voz transcrita. Si la transcripción falla,
+        // se le pide que lo escriba por texto: nunca silencio.
+        let textoPaciente = "";
+        let textoBandeja = "";
+        let vozSinTranscribir = false;
+        if (msg.type === "audio" && msg.audio?.id) {
+          const descarga = await downloadWhatsAppMedia(msg.audio.id);
+          const r = descarga
+            ? await transcribeVoiceNote(
+                descarga.bytes,
+                descarga.contentType ?? msg.audio.mime_type
+              )
+            : { text: null, error: "no se pudo descargar" };
+          if (r.text) {
+            textoPaciente = r.text;
+            textoBandeja = `[Nota de voz transcrita] ${r.text}`;
+          } else {
+            vozSinTranscribir = true;
+            textoBandeja = "[Nota de voz recibida, no se pudo transcribir]";
+          }
+        } else if (msg.type === "text" && msg.text?.body) {
+          textoPaciente = msg.text.body.trim();
+          textoBandeja = textoPaciente;
+        } else {
+          continue;
+        }
         const fromDigits = findPhoneDigits(msg.from);
-        const text = msg.text.body.trim().toLowerCase();
+        const text = textoPaciente.toLowerCase();
         // Se busca el contacto por el teléfono COMPLETO en
         // internacional (52… México, 1… Estados Unidos): los
         // últimos 10 dígitos de un número de EUA podían coincidir
@@ -309,6 +346,33 @@ export async function POST(req: Request) {
         )?.find(
           (c) => normalizeStoredPhone(c.phone) === fromNormalized
         );
+        if (vozSinTranscribir) {
+          // No se pudo transcribir: queda registrado y se le pide
+          // que lo escriba por texto (si el bot está apagado para
+          // su negocio, solo queda registrado, como con el texto).
+          const orgIdVoz = contact?.organization_id ?? DEMO_ORG_ID;
+          const toVoz = normalizeStoredPhone(msg.from) ?? msg.from;
+          await recordWhatsAppMessage(
+            supabase,
+            orgIdVoz,
+            toVoz,
+            contact?.full_name ?? null,
+            textoBandeja,
+            "paciente",
+            msg.id ?? null
+          ).catch(() => undefined);
+          const orgVoz = await loadOrg(supabase, orgIdVoz);
+          if (orgVoz?.whatsapp_bot_enabled) {
+            await sendAndRecord(
+              supabase,
+              orgIdVoz,
+              toVoz,
+              contact?.full_name ?? null,
+              "Recibí tu nota de voz, pero no la pude escuchar bien. ¿Me lo escribes por texto, por favor?"
+            );
+          }
+          continue;
+        }
         if (!contact) {
           // Nuevo paciente: el cerebro unificado contesta (precios,
           // póliza, valoración) y le pasa el link de reserva si
@@ -323,7 +387,7 @@ export async function POST(req: Request) {
             DEMO_ORG_ID,
             toUnknown,
             null,
-            msg.text.body.trim(),
+            textoBandeja,
             "paciente",
             msg.id ?? null
           ).catch(() => undefined);
@@ -331,7 +395,7 @@ export async function POST(req: Request) {
             const sentText = await replyWithBrain(
               toUnknown,
               pilotOrg,
-              msg.text.body.trim(),
+              textoPaciente,
               null
             );
             if (sentText) {
@@ -377,7 +441,7 @@ export async function POST(req: Request) {
           contact.organization_id,
           to,
           contact.full_name,
-          msg.text.body.trim(),
+          textoBandeja,
           "paciente",
           msg.id ?? null
         ).catch(() => undefined);
@@ -387,7 +451,7 @@ export async function POST(req: Request) {
           const sentText = await replyWithBrain(
             to,
             org,
-            msg.text.body.trim(),
+            textoPaciente,
             contact.full_name
           );
           if (sentText) {
@@ -465,7 +529,7 @@ export async function POST(req: Request) {
           const sentText = await replyWithBrain(
             to,
             org,
-            msg.text.body.trim(),
+            textoPaciente,
             contact.full_name
           );
           if (sentText) {

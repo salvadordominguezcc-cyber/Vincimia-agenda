@@ -2,7 +2,7 @@
 // POST /api/inbox/ai  { organization_id, conversation_id, action }
 // Authorization: Bearer <excel_webhook_secret de la organización>
 // action: summary | suggest
-// Usa la misma cadena de IA del bot (Gemini, luego Groq). Si no hay
+// Usa la misma cadena de IA del bot (Groq, luego DeepSeek). Si no hay
 // llaves en Cloudflare o la IA falla, responde con una versión local
 // (modo "local") y lo dice en el campo modo: nunca devuelve error
 // por eso. El resumen de IA se guarda en conversations.ai_summary

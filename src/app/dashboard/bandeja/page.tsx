@@ -558,7 +558,7 @@ export default function BandejaPage() {
         setAiNote(
           json.modo === "local"
             ? "Resumen local: la IA no está disponible en el servidor."
-            : `Resumen con IA (${json.modo === "ia-groq" ? "Groq" : "Gemini"}).`
+            : `Resumen con IA (${json.modo === "ia-groq" ? "Groq" : "DeepSeek"}).`
         );
       } else {
         setAiNote(`No se pudo resumir: ${json.message ?? "error desconocido"}`);
@@ -599,7 +599,7 @@ export default function BandejaPage() {
         setAiNote(
           json.modo === "local"
             ? "Sugerencia local: la IA no está disponible en el servidor. Revísala antes de enviar."
-            : `Sugerencia con IA (${json.modo === "ia-groq" ? "Groq" : "Gemini"}). Revísala antes de enviar.`
+            : `Sugerencia con IA (${json.modo === "ia-groq" ? "Groq" : "DeepSeek"}). Revísala antes de enviar.`
         );
       } else {
         setAiNote(`No se pudo sugerir: ${json.message ?? "error desconocido"}`);

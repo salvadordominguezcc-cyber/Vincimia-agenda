@@ -35,6 +35,45 @@ export function whatsappVerifyToken(): string | null {
   return process.env.WHATSAPP_VERIFY_TOKEN ?? null;
 }
 
+/** Descarga un medio entrante de WhatsApp (p. ej. una nota de voz)
+ *  por su media id: primero se pide la URL temporal a Graph y
+ *  luego se baja con el mismo token. Nunca lanza: devuelve null
+ *  si no se pudo (sin token, medio vencido o demasiado grande). */
+export async function downloadWhatsAppMedia(
+  mediaId: string
+): Promise<{ bytes: Uint8Array; contentType?: string } | null> {
+  const token = process.env.WHATSAPP_TOKEN?.trim();
+  if (!token || !mediaId) return null;
+  const headers = { Authorization: `Bearer ${token}` };
+  try {
+    const metaRes = await fetch(`${GRAPH_API}/${mediaId}`, { headers });
+    if (!metaRes.ok) return null;
+    const meta = (await metaRes.json()) as {
+      url?: string;
+      mime_type?: string;
+    };
+    if (!meta.url) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    let res: Response;
+    try {
+      res = await fetch(meta.url, { headers, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) return null;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length === 0 || bytes.length > 25 * 1024 * 1024) return null;
+    return {
+      bytes,
+      contentType:
+        meta.mime_type ?? res.headers.get("content-type") ?? undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 interface GraphResponse {
   messages?: { id: string }[];
   error?: { message?: string; code?: number };

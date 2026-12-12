@@ -237,8 +237,8 @@ export interface MetaCommentResult {
   recorded: boolean;
   /** Se envió el DM privado. */
   replied: boolean;
-  /** "ia-gemini" | "ia-groq" | "demo" cuando se contestó. */
-  modo?: "ia-gemini" | "ia-groq" | "demo";
+  /** "ia-groq" | "ia-deepseek" | "demo" cuando se contestó. */
+  modo?: "ia-groq" | "ia-deepseek" | "ia-gemini" | "demo";
   reason: string;
 }
 
@@ -274,7 +274,7 @@ async function hasProcessedComment(
  *    tablas existen.
  * 4. Si el bot unificado del canal está activado y el comentario trae
  *    una palabra clave, contesta por DM privado con el cerebro
- *    unificado (Gemini, luego Groq, luego demo marcada). Cuando el
+ *    unificado (Groq, luego DeepSeek, luego demo marcada). Cuando el
  *    paciente quiere agendar, la respuesta lleva el link del
  *    WhatsApp único del consultorio.
  * Sin token, sin negocio, sin bot activado o sin palabra clave, no se
